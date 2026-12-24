@@ -1,36 +1,106 @@
-import { api, getToken, setToken } from './api.js?v=10';
-import { state, getDeviceToken } from './state.js?v=10';
-import { toast, navigate } from './main.js?v=10';
+import { api, getToken, setToken } from './api.js?v=11';
+import { state, getDeviceToken } from './state.js?v=11';
+import { toast, navigate } from './main.js?v=11';
 import {
   importPrivateKey, unwrapChatKey, wrapChatKey, wrapChatKeyWithInvite,
   unwrapChatKeyWithInvite, encryptText, decryptText, encryptBytes, decryptBytes,
   generateKeypair, generateInviteCode, generateSalt, generateChatKey,
   importChatKeyRaw, exportChatKeyRaw,
-} from './crypto.js?v=10';
+} from './crypto.js?v=11';
 
 let socket = null;
+let socketToken = null;
+let currentJoinChatId = null;
+let syncInterval = null;
 let chatKeyCache = new Map();
+const mediaCache = new Map();
+let activeChatKey = null;
+let activeChatId = null;
 
-function ensureSocket() {
-  if (socket) return socket;
-  const s = window.io ? window.io({ auth: { token: getToken() } }) : null;
-  if (!s) { console.error('Socket.io not loaded'); return null; }
-  socket = s;
-  state.socket = s;
-  return s;
+/* ============ SOCKET MANAGEMENT ============ */
+function cleanupListeners(s) {
+  if (!s) return;
+  ['message:new', 'message:deleted', 'message:read', 'typing', 'key_rotated', 'connect', 'reconnect', 'disconnect'].forEach(ev => {
+    try { s.off(ev); } catch {}
+  });
 }
 
+export function disconnectSocket() {
+  if (syncInterval) { clearInterval(syncInterval); syncInterval = null; }
+  currentJoinChatId = null;
+  if (socket) {
+    cleanupListeners(socket);
+    try { socket.disconnect(); } catch {}
+    socket = null;
+    socketToken = null;
+  }
+  state.socket = null;
+}
+
+function ensureSocket() {
+  const token = getToken();
+  if (!token) return null;
+  if (socket && socketToken === token) return socket;
+
+  if (socket) {
+    cleanupListeners(socket);
+    try { socket.disconnect(); } catch {}
+    socket = null;
+  }
+  socketToken = token;
+  socket = window.io({
+    auth: { token },
+    transports: ['websocket', 'polling'],
+    reconnection: true,
+    reconnectionAttempts: Infinity,
+    reconnectionDelay: 300,
+    reconnectionDelayMax: 2000,
+    timeout: 10000,
+  });
+  state.socket = socket;
+  socket.on('connect', () => {
+    if (currentJoinChatId) {
+      socket.emit('chat:join', { chatId: currentJoinChatId });
+      if (activeChatId === currentJoinChatId && activeChatKey) {
+        syncNewMessages(currentJoinChatId, activeChatKey);
+      }
+    }
+  });
+  socket.on('reconnect', () => {
+    if (currentJoinChatId) {
+      socket.emit('chat:join', { chatId: currentJoinChatId });
+      if (activeChatId === currentJoinChatId && activeChatKey) {
+        syncNewMessages(currentJoinChatId, activeChatKey);
+      }
+    }
+  });
+  return socket;
+}
+
+/* ============ REGISTERED USER CHAT ============ */
 export async function mountChat(root, chatId) {
   if (!state.user) return navigate('login');
   if (!state.privateKey) {
     toast('Encryption keys not loaded. Please log in again.', 'error');
     return navigate('login');
   }
-  root.innerHTML = `<div class="container"><p class="muted">Loading chat...</p></div>`;
+  // Instant skeleton if we already have the chatKey cached
+  let cachedKey = chatKeyCache.get(chatId);
+  if (cachedKey) {
+    renderChatRoom(root, {
+      chat: { id: chatId, name: 'Loading...', key_version: 1 },
+      participants: [],
+      my_participant: { id: null, role: 'member', wrapped_chat_key: '', key_version: 1 },
+      chatKey: cachedKey, chatId, isGuest: false, skeleton: true,
+    });
+  } else {
+    root.innerHTML = `<div class="container"><p class="muted">Loading chat...</p></div>`;
+  }
+
   try {
     const data = await api.get(`/api/chats/${chatId}`);
     const { chat, my_participant, participants } = data;
-    let chatKey = chatKeyCache.get(chatId);
+    let chatKey = cachedKey || chatKeyCache.get(chatId);
     if (!chatKey) {
       chatKey = await unwrapChatKey(my_participant.wrapped_chat_key, state.privateKey);
       chatKeyCache.set(chatId, chatKey);
@@ -44,6 +114,7 @@ export async function mountChat(root, chatId) {
   }
 }
 
+/* ============ GUEST JOIN via /join/CODE ============ */
 export async function mountGuestChat(root, code, prefillName = null) {
   root.innerHTML = `<div class="container-sm"><p class="muted">Validating invite...</p></div>`;
   let info;
@@ -86,12 +157,15 @@ export async function mountGuestChat(root, code, prefillName = null) {
       chatKeyCache.set(join.chat.id, chatKey);
       history.replaceState({}, '', `/chat/${join.chat.id}`);
 
-      const data = await api.get(`/api/chats/${join.chat.id}`);
       renderChatRoom(root, {
-        chat: data.chat, participants: data.participants,
-        my_participant: { id: join.participant_id, role: 'member', wrapped_chat_key: wrappedMine, key_version: data.chat.key_version },
+        chat: join.chat,
+        participants: [{ id: join.participant_id, display_name: join.display_name, role: 'member' }],
+        my_participant: { id: join.participant_id, role: 'member', wrapped_chat_key: wrappedMine, key_version: join.chat.key_version },
         chatKey, chatId: join.chat.id, isGuest: true,
       });
+
+      const data = await api.get(`/api/chats/${join.chat.id}`);
+      updateChatHeader(data.participants);
     } catch (e) {
       toast(e.message || 'Join failed', 'error');
       btn.disabled = false; btn.textContent = 'Join securely';
@@ -101,6 +175,7 @@ export async function mountGuestChat(root, code, prefillName = null) {
   if (prefillName) setTimeout(proceed, 100);
 }
 
+/* ============ PERSONAL LINK (/u/USERNAME) ============ */
 export async function mountPersonalLink(root, username, prefillName = null) {
   root.innerHTML = `<div class="container-sm"><p class="muted">Loading...</p></div>`;
   const deviceToken = getDeviceToken();
@@ -120,8 +195,9 @@ export async function mountPersonalLink(root, username, prefillName = null) {
     try {
       const g = getStoredGuestLocal();
       if (g && g.chatId === info.existing.chat_id) {
+        // INSTANT resume — render immediately with local data, then sync in background
         if (!state.privateKey) {
-          const { importPrivateKeyRaw } = await import('./crypto.js?v=10');
+          const { importPrivateKeyRaw } = await import('./crypto.js?v=11');
           state.privateKey = await importPrivateKeyRaw(g.privateKeyB64);
         }
         state.isGuest = true; state.guestToken = g.token;
@@ -136,15 +212,22 @@ export async function mountPersonalLink(root, username, prefillName = null) {
           chatKeyCache.set(g.chatId, chatKey);
         }
         state.currentChatKey = chatKey;
-        const data = await api.get(`/api/chats/${g.chatId}`);
-        state.currentChat = data.chat;
+        state.currentChat = { id: g.chatId, name: g.chatName, key_version: g.key_version || 1 };
         history.replaceState({}, '', `/chat/${g.chatId}`);
 
         renderChatRoom(root, {
-          chat: data.chat, participants: data.participants,
-          my_participant: { id: g.participantId, role: 'member', wrapped_chat_key: '', key_version: data.chat.key_version },
+          chat: { id: g.chatId, name: g.chatName, key_version: g.key_version || 1 },
+          participants: [{ id: g.participantId, display_name: g.displayName || 'You', role: 'member' }],
+          my_participant: { id: g.participantId, role: 'member', wrapped_chat_key: '', key_version: g.key_version || 1 },
           chatKey, chatId: g.chatId, isGuest: true,
         });
+
+        // Background refresh for participants & missed messages
+        try {
+          const data = await api.get(`/api/chats/${g.chatId}`);
+          state.currentChat = data.chat;
+          updateChatHeader(data.participants);
+        } catch {}
         return;
       }
     } catch (e) {
@@ -205,12 +288,20 @@ export async function mountPersonalLink(root, username, prefillName = null) {
       chatKeyCache.set(start.chat.id, chatKey);
       history.replaceState({}, '', `/chat/${start.chat.id}`);
 
-      const data = await api.get(`/api/chats/${start.chat.id}`);
+      // Render immediately
       renderChatRoom(root, {
-        chat: data.chat, participants: data.participants,
-        my_participant: { id: start.participant_id, role: 'member', wrapped_chat_key: wrappedForGuest, key_version: data.chat.key_version },
+        chat: start.chat,
+        participants: [
+          { id: start.participant_id, display_name: start.display_name, role: 'member' },
+          { id: 'owner', display_name: owner.full_name, role: 'owner' },
+        ],
+        my_participant: { id: start.participant_id, role: 'member', wrapped_chat_key: wrappedForGuest, key_version: start.chat.key_version },
         chatKey, chatId: start.chat.id, isGuest: true,
       });
+
+      // Refresh full participants list in background
+      const data = await api.get(`/api/chats/${start.chat.id}`);
+      updateChatHeader(data.participants);
     } catch (e) {
       toast(e.message || 'Could not start chat', 'error');
       btn.disabled = false; btn.textContent = 'Continue';
@@ -220,11 +311,12 @@ export async function mountPersonalLink(root, username, prefillName = null) {
   if (prefillName) setTimeout(proceed, 100);
 }
 
+/* ============ GUEST RESUME ============ */
 export async function mountGuestChatResume(root, g) {
   root.innerHTML = `<div class="container"><p class="muted">Restoring your secure session...</p></div>`;
   try {
     if (!state.privateKey) {
-      const { importPrivateKeyRaw } = await import('./crypto.js?v=10');
+      const { importPrivateKeyRaw } = await import('./crypto.js?v=11');
       state.privateKey = await importPrivateKeyRaw(g.privateKeyB64);
     }
     state.publicKeyB64 = g.publicKeyB64;
@@ -240,28 +332,47 @@ export async function mountGuestChatResume(root, g) {
       chatKeyCache.set(g.chatId, chatKey);
     }
     state.currentChatKey = chatKey;
-    const data = await api.get(`/api/chats/${g.chatId}`);
-    state.currentChat = data.chat;
+    state.currentChat = { id: g.chatId, name: g.chatName, key_version: g.key_version || 1 };
 
     renderChatRoom(root, {
-      chat: data.chat, participants: data.participants,
-      my_participant: { id: g.participantId, role: 'member', wrapped_chat_key: '', key_version: data.chat.key_version },
+      chat: { id: g.chatId, name: g.chatName, key_version: g.key_version || 1 },
+      participants: [{ id: g.participantId, display_name: g.displayName || 'You', role: 'member' }],
+      my_participant: { id: g.participantId, role: 'member', wrapped_chat_key: '', key_version: g.key_version || 1 },
       chatKey, chatId: g.chatId, isGuest: true,
     });
+
+    // Background refresh
+    try {
+      const data = await api.get(`/api/chats/${g.chatId}`);
+      state.currentChat = data.chat;
+      updateChatHeader(data.participants);
+    } catch {}
   } catch (e) {
     localStorage.removeItem('veilchat.guest');
     setToken(null);
     state.isGuest = false;
     history.replaceState({}, '', location.pathname);
-    import('./main.js?v=10').then(m => m.render());
+    import('./main.js?v=11').then(m => m.render());
   }
 }
 
+function updateChatHeader(participants) {
+  const sub = document.getElementById('participants-count');
+  if (sub && Array.isArray(participants)) {
+    sub.textContent = `${participants.length} participant${participants.length === 1 ? '' : 's'}`;
+  }
+}
+
+/* ============ RENDER ROOM ============ */
 function renderChatRoom(root, ctx) {
-  const { chat, participants, my_participant, chatKey, chatId, isGuest } = ctx;
+  const { chat, participants, my_participant, chatKey, chatId, isGuest, skeleton } = ctx;
   const isOwner = my_participant.role === 'owner';
 
-  /* Guest gets NO buttons at all. Registered member gets Back. Owner gets Invite + Settings + Back. */
+  // Cleanup previous chat intervals/listeners
+  if (syncInterval) { clearInterval(syncInterval); syncInterval = null; }
+  activeChatId = chatId;
+  activeChatKey = chatKey;
+
   let headerButtons = '';
   if (!isGuest) {
     if (isOwner) {
@@ -276,7 +387,7 @@ function renderChatRoom(root, ctx) {
       <div class="chat-head">
         <div>
           <div class="title">${escapeHtml(chat.name)} ${chat.closed ? '<span class="pill">Closed</span>' : ''}</div>
-          <div class="sub">${participants.length} participant${participants.length === 1 ? '' : 's'}</div>
+          <div class="sub" id="participants-count">${participants.length} participant${participants.length === 1 ? '' : 's'}</div>
         </div>
         <div class="row">${headerButtons}</div>
       </div>
@@ -291,9 +402,7 @@ function renderChatRoom(root, ctx) {
     <div id="invite-modal" class="hidden"></div>
   `;
 
-  /* Belt-and-suspenders: for guests, delete the entire right-side button area
-     and any button whose text contains the word "leave" — even if something
-     from an old cache tries to insert it. */
+  // Guests: remove right-side buttons container & any button mentioning leave
   if (isGuest) {
     const headerRow = root.querySelector('.chat-head .row');
     if (headerRow) headerRow.remove();
@@ -311,14 +420,43 @@ function renderChatRoom(root, ctx) {
   const attachBtn = root.querySelector('#attach-btn');
   const typing = root.querySelector('#typing');
 
-  loadMessages(chatId, chatKey, body, participants);
+  // Skeleton spinner while messages load
+  body.innerHTML = `<div class="chat-loading"><div class="spinner"></div><span>Decrypting messages...</span></div>`;
+
+  // Register cleanup for when navigating away
+  window.__veilChatCleanup = () => {
+    if (syncInterval) { clearInterval(syncInterval); syncInterval = null; }
+    activeChatId = null;
+    activeChatKey = null;
+    currentJoinChatId = null;
+    if (socket) cleanupListeners(socket);
+  };
+
+  loadMessages(chatId, chatKey, body, participants, my_participant.id);
 
   const sock = ensureSocket();
   if (sock) {
+    currentJoinChatId = chatId;
     sock.emit('chat:join', { chatId });
+
+    cleanupListeners(sock);
+    // Re-attach connect/reconnect after cleanup
+    sock.on('connect', () => {
+      if (currentJoinChatId) {
+        sock.emit('chat:join', { chatId: currentJoinChatId });
+        syncNewMessages(chatId, chatKey);
+      }
+    });
+    sock.on('reconnect', () => {
+      if (currentJoinChatId) {
+        sock.emit('chat:join', { chatId: currentJoinChatId });
+        syncNewMessages(chatId, chatKey);
+      }
+    });
+
     sock.on('message:new', async (m) => {
       if (m.chat_id !== chatId) return;
-      await appendMessage(body, m, chatKey, participants, my_participant.id);
+      await appendServerMessage(body, m, chatKey, participants, my_participant.id);
       body.scrollTop = body.scrollHeight;
     });
     sock.on('message:deleted', ({ id }) => {
@@ -333,7 +471,25 @@ function renderChatRoom(root, ctx) {
       if (participant_id === my_participant.id) return;
       typing.textContent = t ? `${display_name} is typing...` : '';
     });
+    sock.on('key_rotated', () => {
+      toast('Encryption key rotated. Reloading...', 'success');
+      setTimeout(() => location.reload(), 600);
+    });
   }
+
+  // Auto-sync fallback so messages appear even if socket drops
+  syncInterval = setInterval(() => {
+    if (activeChatId === chatId && activeChatKey === chatKey) {
+      syncNewMessages(chatId, chatKey);
+    }
+  }, 4000);
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && activeChatId === chatId) {
+      if (socket && !socket.connected) ensureSocket();
+      syncNewMessages(chatId, chatKey);
+    }
+  }, { passive: true });
 
   async function sendMessage() {
     const text = input.value.trim();
@@ -341,9 +497,40 @@ function renderChatRoom(root, ctx) {
     input.value = '';
     input.style.height = 'auto';
     const { ciphertext, iv } = await encryptText(chatKey, text);
+
+    // Optimistic instant bubble
+    const tempId = 'temp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+    const now = new Date().toISOString();
+    const optimisticMsg = {
+      id: tempId,
+      chat_id: chatId,
+      sender_id: my_participant.id,
+      sender_name: participants.find(p => p.id === my_participant.id)?.display_name || 'You',
+      type: 'text',
+      ciphertext,
+      iv,
+      key_version: chat.key_version,
+      created_at: now,
+    };
+    await appendServerMessage(body, optimisticMsg, chatKey, participants, my_participant.id, true);
+    body.scrollTop = body.scrollHeight;
+
     try {
-      await api.post(`/api/chats/${chatId}/messages`, { ciphertext, iv, type: 'text', key_version: chat.key_version });
-    } catch (e) { toast(e.message || 'Send failed', 'error'); }
+      const res = await api.post(`/api/chats/${chatId}/messages`, {
+        ciphertext, iv, type: 'text', key_version: chat.key_version,
+      });
+      // Replace temp id with real id if socket hasn't already
+      const tempEl = body.querySelector(`[data-temp-id="${tempId}"]`);
+      if (tempEl && res?.message?.id) {
+        tempEl.dataset.mid = res.message.id;
+        tempEl.dataset.reconciled = '1';
+        delete tempEl.dataset.tempId;
+      }
+    } catch (e) {
+      const tempEl = body.querySelector(`[data-temp-id="${tempId}"]`);
+      if (tempEl) tempEl.querySelector('.msg-meta').innerHTML += ' <span style="color:#ff4d6d">Failed</span>';
+      toast(e.message || 'Send failed', 'error');
+    }
   }
   sendBtn.onclick = sendMessage;
   input.addEventListener('keydown', (e) => {
@@ -377,82 +564,202 @@ function renderChatRoom(root, ctx) {
   }
 }
 
-async function loadMessages(chatId, chatKey, body, participants) {
+/* ============ FAST MESSAGE LOADING ============ */
+async function loadMessages(chatId, chatKey, body, participants, myId) {
   try {
     const { messages } = await api.get(`/api/chats/${chatId}/messages?limit=100`);
+    // Decrypt all text messages in parallel
+    const processed = await Promise.all(messages.map(async (m) => {
+      if (m.type === 'text') {
+        try {
+          const text = await decryptText(chatKey, m.ciphertext, m.iv);
+          return { m, text };
+        } catch { return { m, error: true }; }
+      }
+      return { m, media: true };
+    }));
+
     body.innerHTML = '';
-    for (const m of messages) await appendMessage(body, m, chatKey, participants, state.currentParticipantId);
+    const frag = document.createDocumentFragment();
+    for (const item of processed) {
+      const row = buildMessageRow(item.m, chatKey, myId, item.text, item.error);
+      frag.appendChild(row);
+    }
+    body.appendChild(frag);
     body.scrollTop = body.scrollHeight;
-  } catch (e) { toast(e.message || 'Failed to load messages', 'error'); }
+
+    // Hydrate media asynchronously (non-blocking)
+    for (const item of processed) {
+      if (item.media) {
+        hydrateMediaInRow(body.querySelector(`[data-mid="${item.m.id}"]`), chatKey, item.m);
+      }
+    }
+  } catch (e) {
+    body.innerHTML = `<div class="alert alert-error">${escapeHtml(e.message || 'Failed to load messages')}</div>`;
+  }
 }
 
-async function appendMessage(body, m, chatKey, participants, myId) {
-  if (body.querySelector(`[data-mid="${m.id}"]`)) return;
+async function syncNewMessages(chatId, chatKey) {
+  try {
+    const { messages } = await api.get(`/api/chats/${chatId}/messages?limit=30`);
+    const body = document.getElementById('chat-body');
+    if (!body) return;
+    const existingIds = new Set();
+    body.querySelectorAll('[data-mid]').forEach(el => existingIds.add(el.dataset.mid));
+    for (const m of messages) {
+      if (existingIds.has(m.id)) continue;
+      await appendServerMessage(body, m, chatKey, [], state.currentParticipantId);
+    }
+  } catch {}
+}
+
+async function appendServerMessage(body, m, chatKey, participants, myId, isOptimistic = false) {
+  const isMe = m.sender_id === myId;
+  // Deduplicate: already exists by real ID or reconciled temp
+  if (m.id && body.querySelector(`[data-mid="${m.id}"]`)) return;
+  // Check if an optimistic row with same iv exists
+  const existingOpt = m.iv ? body.querySelector(`[data-iv="${m.iv}"]`) : null;
+  if (existingOpt) {
+    if (m.id) {
+      existingOpt.dataset.mid = m.id;
+      delete existingOpt.dataset.tempId;
+    }
+    return;
+  }
+
+  let text = null, error = false;
+  if (m.type === 'text') {
+    try { text = await decryptText(chatKey, m.ciphertext, m.iv); }
+    catch { error = true; }
+  }
+  const row = buildMessageRow(m, chatKey, myId, text, error, isOptimistic);
+  body.appendChild(row);
+  if (m.type !== 'text') hydrateMediaInRow(row, chatKey, m);
+}
+
+function buildMessageRow(m, chatKey, myId, decryptedText, error, isOptimistic = false) {
   const isMe = m.sender_id === myId;
   const row = document.createElement('div');
   row.className = `msg-row ${isMe ? 'me' : 'them'}`;
-  row.dataset.mid = m.id;
+  if (m.id && !isOptimistic) row.dataset.mid = m.id;
+  if (isOptimistic) {
+    row.dataset.tempId = m.id;
+    row.dataset.iv = m.iv || '';
+  } else {
+    row.dataset.mid = m.id;
+    row.dataset.iv = m.iv || '';
+  }
 
-  let content = '';
-  let bubbleClass = 'msg-bubble';
-  try {
-    if (m.type === 'text') {
-      content = escapeHtml(await decryptText(chatKey, m.ciphertext, m.iv));
-    } else {
-      bubbleClass += ' media';
-      content = await renderMedia(chatKey, m);
-    }
-  } catch { content = '<em class="small">🔒 Unable to decrypt (key mismatch)</em>'; }
+  let contentHtml = '';
+  if (m.type === 'text') {
+    contentHtml = error
+      ? '<em class="small">🔒 Unable to decrypt (key mismatch)</em>'
+      : escapeHtml(decryptedText || '');
+  } else {
+    contentHtml = `<div class="media-placeholder" data-media-id="${m.media_id || ''}">
+      <div class="spinner small"></div><span>Loading media...</span>
+    </div>`;
+  }
+
+  const timeStr = new Date(m.created_at).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' });
 
   row.innerHTML = `
     <div class="msg-meta">
-      ${!isMe ? escapeHtml(m.sender_name) + ' · ' : ''}
-      ${new Date(m.created_at).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' })}
+      ${!isMe ? escapeHtml(m.sender_name || '') + ' · ' : ''}
+      ${timeStr}
       ${isMe ? '<span class="read-mark"></span>' : ''}
     </div>
-    <div class="${bubbleClass}">${content}</div>
+    <div class="msg-bubble ${m.type !== 'text' ? 'media' : ''}">${contentHtml}</div>
     <div class="msg-actions">
       <button data-copy>Copy</button>
       ${isMe ? '<button data-delete>Delete</button>' : ''}
     </div>
   `;
-  body.appendChild(row);
 
   row.querySelector('[data-copy]').onclick = async () => {
     try { await navigator.clipboard.writeText(row.querySelector('.msg-bubble').innerText); toast('Copied', 'success'); } catch {}
   };
   const delBtn = row.querySelector('[data-delete]');
   if (delBtn) delBtn.onclick = async () => {
+    if (isOptimistic || String(m.id).startsWith('temp-')) return;
     if (!confirm('Delete this message?')) return;
     try { await api.del(`/api/chats/${m.chat_id}/messages/${m.id}`); row.remove(); } catch (e) { toast(e.message, 'error'); }
   };
+  return row;
 }
 
-async function renderMedia(chatKey, m) {
-  let filename = 'file', mime = 'application/octet-stream';
+/* ============ FAST MEDIA (non-blocking, cached) ============ */
+async function hydrateMediaInRow(row, chatKey, m) {
+  if (!row || !m.media_id) return;
+  const bubble = row.querySelector('.msg-bubble');
+  if (!bubble) return;
+
+  let filename = 'file', mime = 'application/octet-stream', size = 0;
   try {
     const meta = JSON.parse(await decryptText(chatKey, m.ciphertext, m.iv));
-    filename = meta.name; mime = meta.mime;
+    filename = meta.name || 'file';
+    mime = meta.mime || 'application/octet-stream';
+    size = meta.size || 0;
   } catch {}
-  const mediaId = m.media_id;
-  if (!mediaId) return '<em class="small">[media missing]</em>';
 
-  let blobUrl = null;
+  const cacheKey = `${m.media_id}:${m.iv}`;
+  if (mediaCache.has(cacheKey)) {
+    const cached = mediaCache.get(cacheKey);
+    bubble.innerHTML = mediaHtml(cached.url, filename, mime);
+    attachMediaClickHandlers(bubble, cached.url, filename);
+    return;
+  }
+
+  // Large videos: show tap-to-load button instead of auto-downloading huge file
+  if (mime.startsWith('video/') && size > 15 * 1024 * 1024) {
+    bubble.innerHTML = `
+      <div class="media-card">
+        <div class="media-icon">🎬</div>
+        <div class="media-info">
+          <div class="media-name">${escapeHtml(filename)}</div>
+          <div class="media-size">${(size / (1024 * 1024)).toFixed(1)} MB</div>
+        </div>
+        <button class="btn btn-sm btn-primary" data-load-media>Load video</button>
+      </div>
+    `;
+    bubble.querySelector('[data-load-media]').onclick = () => {
+      loadAndRenderMedia(bubble, chatKey, m, mime, filename, size, cacheKey);
+    };
+    return;
+  }
+
+  // Small files / images / audio auto-load
+  loadAndRenderMedia(bubble, chatKey, m, mime, filename, size, cacheKey);
+}
+
+async function loadAndRenderMedia(bubble, chatKey, m, mime, filename, size, cacheKey) {
+  bubble.innerHTML = `<div class="media-placeholder"><div class="spinner small"></div><span>Decrypting...</span></div>`;
   try {
     const token = getToken();
-    const res = await fetch(`/api/media/${mediaId}`, { headers: { Authorization: `Bearer ${token}` } });
+    const res = await fetch(`/api/media/${m.media_id}`, { headers: { Authorization: `Bearer ${token}` } });
     if (!res.ok) throw new Error('Download failed');
     const encBuf = new Uint8Array(await res.arrayBuffer());
     const ivB64 = res.headers.get('X-Media-IV') || '';
     const decBuf = await decryptBytes(chatKey, encBuf, ivB64);
     const blob = new Blob([decBuf], { type: mime });
-    blobUrl = URL.createObjectURL(blob);
-  } catch { return '<em class="small">🔒 Unable to decrypt media</em>'; }
+    const url = URL.createObjectURL(blob);
+    mediaCache.set(cacheKey, { url, filename, mime });
+    bubble.innerHTML = mediaHtml(url, filename, mime);
+    attachMediaClickHandlers(bubble, url, filename);
+  } catch {
+    bubble.innerHTML = `<div class="media-error">🔒 Unable to decrypt media</div>`;
+  }
+}
 
-  if (mime.startsWith('image/')) return `<img src="${blobUrl}" alt="${escapeHtml(filename)}" loading="lazy">`;
-  if (mime.startsWith('video/')) return `<video src="${blobUrl}" controls preload="metadata" playsinline webkit-playsinline></video>`;
-  if (mime.startsWith('audio/')) return `<audio src="${blobUrl}" controls style="width:100%"></audio>`;
-  return `<a class="file-link" href="${blobUrl}" download="${escapeHtml(filename)}">📄 ${escapeHtml(filename)}</a>`;
+function mediaHtml(url, filename, mime) {
+  if (mime.startsWith('image/')) return `<img src="${url}" alt="${escapeHtml(filename)}" loading="lazy">`;
+  if (mime.startsWith('video/')) return `<video src="${url}" controls preload="metadata" playsinline webkit-playsinline></video>`;
+  if (mime.startsWith('audio/')) return `<audio src="${url}" controls style="width:100%"></audio>`;
+  return `<a class="file-link" href="${url}" download="${escapeHtml(filename)}">📄 ${escapeHtml(filename)}</a>`;
+}
+
+function attachMediaClickHandlers(bubble, url, filename) {
+  // nothing needed for standard elements; download attribute works
 }
 
 async function uploadMedia(file, chatId, chatKey) {
@@ -469,7 +776,7 @@ async function uploadMedia(file, chatId, chatKey) {
     form.append('blob', new Blob([ciphertext]), 'encrypted.bin');
 
     const { media_id } = await xhrUpload('/api/media/upload', form);
-    const meta = await encryptText(chatKey, JSON.stringify({ name: file.name, mime: file.type }));
+    const meta = await encryptText(chatKey, JSON.stringify({ name: file.name, mime: file.type, size: file.size }));
     await api.post(`/api/chats/${chatId}/messages`, { ciphertext: meta.ciphertext, iv: meta.iv, type: 'media', media_id });
     toast('Sent', 'success');
   } catch (e) {
@@ -510,6 +817,7 @@ function xhrUpload(url, form) {
   });
 }
 
+/* ============ INVITE MODAL ============ */
 function openInviteModal(root, chat, chatKey, chatId, participants) {
   const modal = root.querySelector('#invite-modal');
   modal.classList.remove('hidden');
@@ -573,6 +881,7 @@ function openInviteModal(root, chat, chatKey, chatId, participants) {
   };
 }
 
+/* ============ SETTINGS MODAL ============ */
 function openSettingsModal(root, chat, chatId, participants, myParticipant) {
   const modal = root.querySelector('#invite-modal');
   modal.classList.remove('hidden');
