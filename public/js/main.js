@@ -55,7 +55,6 @@ export async function hydrateSession() {
     const { user } = await api.get('/api/auth/me');
     state.user = user;
     state.publicKeyB64 = user.public_key;
-
     const stored = await loadPrivateKey();
     if (stored?.privKeyB64) {
       state.privateKey = await importPrivateKeyRaw(stored.privKeyB64);
@@ -85,7 +84,6 @@ export async function render() {
   }
 
   root.appendChild(views.renderNav());
-
   const page = document.createElement('div');
   page.className = 'page-root';
   root.appendChild(page);
