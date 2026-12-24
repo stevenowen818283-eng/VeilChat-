@@ -103,10 +103,9 @@ export async function render() {
 
   const storedGuest = getStoredGuest();
 
-  /* ---------- ACTIVE GUEST MODE (guest stays inside the chat) ---------- */
+  /* ---------- ACTIVE GUEST MODE — locked to their chat ---------- */
   if (storedGuest && storedGuest.chatId) {
     if (route.name === 'guest-chat') {
-      // Opening a new invite link while already a guest → switch to that invite
       localStorage.removeItem('veilchat.guest');
       state.isGuest = false;
       return chat.mountGuestChat(root, route.params.code);
@@ -129,7 +128,6 @@ export async function render() {
         return render();
       }
     }
-    // Any other route → force them back into their chat
     history.replaceState({}, '', `/chat/${storedGuest.chatId}`);
     state.guestChat = storedGuest;
     return chat.mountGuestChatResume(root, storedGuest);
