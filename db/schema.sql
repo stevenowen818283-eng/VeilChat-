@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS participants (
   joined_at TIMESTAMPTZ DEFAULT NOW(),
   last_read_at TIMESTAMPTZ
 );
+
 CREATE INDEX IF NOT EXISTS idx_participants_chat ON participants(chat_id);
 CREATE INDEX IF NOT EXISTS idx_participants_user ON participants(user_id);
 
@@ -109,6 +110,7 @@ CREATE TABLE IF NOT EXISTS messages (
   created_at TIMESTAMPTZ DEFAULT NOW(),
   expires_at TIMESTAMPTZ
 );
+
 CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS media (
@@ -142,3 +144,5 @@ CREATE TABLE IF NOT EXISTS pending_auth (
   expires_at TIMESTAMPTZ NOT NULL,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+SELECT tablename FROM pg_tables WHERE schemaname = 'public';
