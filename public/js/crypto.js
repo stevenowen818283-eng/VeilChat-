@@ -1,5 +1,4 @@
 // WebCrypto helpers — all encryption happens in the browser.
-
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
@@ -40,6 +39,18 @@ export async function importPublicKey(b64) {
   return crypto.subtle.importKey('spki', raw, { name:'RSA-OAEP', hash:'SHA-256' }, true, ['encrypt']);
 }
 export async function importPrivateKey(b64) {
+  const raw = b64decode(b64);
+  return crypto.subtle.importKey('pkcs8', raw, { name:'RSA-OAEP', hash:'SHA-256' }, true, ['decrypt']);
+}
+
+/* Export private key (unencrypted) — only stored in browser IndexedDB */
+export async function exportPrivateKeyRaw(privateKey) {
+  const buf = await crypto.subtle.exportKey('pkcs8', privateKey);
+  return b64encode(buf);
+}
+
+/* Import private key from base64 */
+export async function importPrivateKeyRaw(b64) {
   const raw = b64decode(b64);
   return crypto.subtle.importKey('pkcs8', raw, { name:'RSA-OAEP', hash:'SHA-256' }, true, ['decrypt']);
 }
