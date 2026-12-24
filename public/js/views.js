@@ -1,12 +1,11 @@
-import { api, setToken } from './api.js';
-import { state, savePrivateKey } from './state.js';
-import { toast, navigate, logout, render } from './main.js';
+import { api, setToken, getToken } from './api.js?v=11';
+import { state, savePrivateKey } from './state.js?v=11';
+import { toast, navigate, logout, render } from './main.js?v=11';
 import {
   generateKeypair, encryptPrivateKey, decryptPrivateKey, importPrivateKey,
   wrapChatKey, generateChatKey,
-} from './crypto.js';
+} from './crypto.js?v=11';
 
-/* ---------- NAV ---------- */
 export function renderNav() {
   const nav = document.createElement('nav');
   nav.className = 'nav';
@@ -41,7 +40,6 @@ export function renderNav() {
   return nav;
 }
 
-/* ---------- LANDING ---------- */
 export function landingPage(root) {
   root.innerHTML = `
     <section class="hero">
@@ -75,7 +73,6 @@ export function landingPage(root) {
   });
 }
 
-/* ---------- REGISTER ---------- */
 export function registerPage(root) {
   root.innerHTML = `
     <div class="container-sm">
@@ -157,7 +154,6 @@ export function registerPage(root) {
   };
 }
 
-/* ---------- LOGIN ---------- */
 export function loginPage(root) {
   root.innerHTML = `
     <div class="container-sm">
@@ -230,7 +226,6 @@ export function loginPage(root) {
   };
 }
 
-/* ---------- FORGOT PASSWORD ---------- */
 export function forgotPage(root) {
   root.innerHTML = `
     <div class="container-sm">
@@ -280,10 +275,11 @@ export function forgotPage(root) {
   };
 }
 
-/* ---------- DASHBOARD (with personal link card) ---------- */
+/* ============ DASHBOARD (auto-refreshing) ============ */
 export async function dashboardPage(root) {
   if (!state.user) return navigate('login');
   const personal = `${location.origin}/u/${state.user.username}`;
+
   root.innerHTML = `
     <div class="container">
       <div class="card mb">
@@ -298,39 +294,77 @@ export async function dashboardPage(root) {
       <div class="dash-head">
         <div>
           <h2>Your conversations</h2>
-          <p class="muted small">All chats created and joined by you.</p>
+          <p class="muted small">Updates automatically when new guests join.</p>
         </div>
         <a class="btn btn-primary" href="/new-chat" data-nav>+ New chat</a>
       </div>
-      <div id="chats-grid" class="chat-grid"><p class="muted">Loading...</p></div>
+      <div id="chats-grid" class="chat-grid"><div class="chat-loading"><div class="spinner"></div><span>Loading chats...</span></div></div>
     </div>
   `;
+
   root.querySelector('#copy-personal').onclick = () => {
     navigator.clipboard.writeText(personal).then(() => toast('Personal link copied', 'success'));
   };
   root.querySelectorAll('[data-nav]').forEach(a => {
     a.onclick = (e) => { e.preventDefault(); navigate(a.getAttribute('href').replace('/', '')); };
   });
-  try {
-    const { chats } = await api.get('/api/chats');
-    state.chats = chats;
-    const grid = root.querySelector('#chats-grid');
-    if (!chats.length) { grid.innerHTML = `<p class="muted">No conversations yet. Click "New chat" to create your first encrypted room.</p>`; return; }
-    grid.innerHTML = chats.map(c => `
-      <div class="chat-card" data-id="${c.id}">
-        <div class="row between">
-          <span class="name">${escapeHtml(c.name)}</span>
-          ${c.closed ? '<span class="badge closed">Closed</span>' : '<span class="badge">Active</span>'}
+
+  let lastSnapshot = '';
+  let dashSocket = null;
+
+  async function loadChats(silent = false) {
+    try {
+      const { chats } = await api.get('/api/chats');
+      state.chats = chats;
+      const snapshot = JSON.stringify(chats.map(c => [c.id, c.name, c.participant_count, c.message_count, c.closed]));
+      if (silent && snapshot === lastSnapshot) return;
+      lastSnapshot = snapshot;
+
+      const grid = root.querySelector('#chats-grid');
+      if (!grid) return;
+      if (!chats.length) {
+        grid.innerHTML = `<p class="muted">No conversations yet. Click "New chat" to create your first encrypted room — or share your personal link above.</p>`;
+        return;
+      }
+      grid.innerHTML = chats.map(c => `
+        <div class="chat-card" data-id="${c.id}">
+          <div class="row between">
+            <span class="name">${escapeHtml(c.name)}</span>
+            ${c.closed ? '<span class="badge closed">Closed</span>' : '<span class="badge">Active</span>'}
+          </div>
+          <div class="meta"><span>${c.participant_count} participant${c.participant_count === 1 ? '' : 's'}</span><span>${c.message_count} message${c.message_count === 1 ? '' : 's'}</span></div>
+          <div class="meta"><span>${c.my_role === 'owner' ? '👑 Owner' : '👤 Member'}</span><span>${new Date(c.created_at).toLocaleDateString()}</span></div>
         </div>
-        <div class="meta"><span>${c.participant_count} participant${c.participant_count === 1 ? '' : 's'}</span><span>${c.message_count} message${c.message_count === 1 ? '' : 's'}</span></div>
-        <div class="meta"><span>${c.my_role === 'owner' ? '👑 Owner' : '👤 Member'}</span><span>${new Date(c.created_at).toLocaleDateString()}</span></div>
-      </div>
-    `).join('');
-    grid.querySelectorAll('.chat-card').forEach(el => { el.onclick = () => navigate('chat', { id: el.dataset.id }); });
-  } catch (e) { toast(e.message || 'Failed to load chats', 'error'); }
+      `).join('');
+      grid.querySelectorAll('.chat-card').forEach(el => {
+        el.onclick = () => navigate('chat', { id: el.dataset.id });
+      });
+    } catch (e) {
+      if (!silent) toast(e.message || 'Failed to load chats', 'error');
+    }
+  }
+
+  loadChats(false);
+
+  // Poll every 2.5s so new guest chats appear automatically
+  const pollTimer = setInterval(() => loadChats(true), 2500);
+
+  // Also connect socket for instant chat:created notification
+  try {
+    const token = getToken();
+    if (token && window.io) {
+      dashSocket = window.io({ auth: { token }, transports: ['websocket', 'polling'], reconnection: true });
+      dashSocket.on('chat:created', () => loadChats(true));
+    }
+  } catch {}
+
+  window.__veilDashCleanup = () => {
+    clearInterval(pollTimer);
+    if (dashSocket) { try { dashSocket.disconnect(); } catch {} dashSocket = null; }
+  };
 }
 
-/* ---------- NEW CHAT ---------- */
+/* ============ NEW CHAT ============ */
 export function newChatPage(root) {
   if (!state.user) return navigate('login');
   if (!state.privateKey || !state.publicKeyB64) {
@@ -369,7 +403,6 @@ export function newChatPage(root) {
   };
 }
 
-/* ---------- PROFILE ---------- */
 export async function profilePage(root) {
   if (!state.user) return navigate('login');
   root.innerHTML = `
@@ -396,7 +429,6 @@ export async function profilePage(root) {
   };
 }
 
-/* ---------- SECURITY ---------- */
 export async function securityPage(root) {
   if (!state.user) return navigate('login');
   root.innerHTML = `
@@ -451,7 +483,6 @@ export async function securityPage(root) {
   } catch (e) { toast(e.message, 'error'); }
 }
 
-/* ---------- PRIVACY ---------- */
 export async function privacyPage(root) {
   if (!state.user) return navigate('login');
   root.innerHTML = `
@@ -473,7 +504,6 @@ export async function privacyPage(root) {
   `;
 }
 
-/* ---------- HELP ---------- */
 export function helpPage(root) {
   root.innerHTML = `
     <div class="container">
@@ -494,7 +524,6 @@ export function helpPage(root) {
   `;
 }
 
-/* ---------- helpers ---------- */
 function escapeHtml(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function escapeAttr(s) { return escapeHtml(s); }
 export { escapeHtml };
