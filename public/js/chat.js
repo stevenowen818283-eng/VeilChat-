@@ -8,7 +8,7 @@ import {
 } from './crypto.js';
 
 let socket = null;
-let chatKeyCache = new Map(); // chatId -> CryptoKey
+let chatKeyCache = new Map();
 let currentChatState = null;
 
 function ensureSocket() {
@@ -23,6 +23,10 @@ function ensureSocket() {
 /* ==================== REGISTERED USER CHAT ==================== */
 export async function mountChat(root, chatId) {
   if (!state.user) return navigate('login');
+  if (!state.privateKey) {
+    toast('Encryption keys not loaded. Please log in again.', 'error');
+    return navigate('login');
+  }
   root.innerHTML = `<div class="container"><p class="muted">Loading chat...</p></div>`;
   try {
     const data = await api.get(`/api/chats/${chatId}`);
@@ -38,7 +42,7 @@ export async function mountChat(root, chatId) {
     currentChatState = { chat, participants, my_participant, chatKey, chatId };
     renderChatRoom(root, currentChatState);
   } catch (e) {
-    root.innerHTML = `<div class="container"><div class="alert alert-error">${e.message}</div></div>`;
+    root.innerHTML = `<div class="container"><div class="alert alert-error">${escapeHtml(e.message)}</div></div>`;
   }
 }
 
@@ -47,7 +51,7 @@ export async function mountGuestChat(root, code) {
   root.innerHTML = `<div class="container-sm"><p class="muted">Validating invite...</p></div>`;
   let info;
   try { info = await api.get(`/api/invites/${code}`); }
-  catch (e) { root.innerHTML = `<div class="container-sm"><div class="alert alert-error">${e.message}</div></div>`; return; }
+  catch (e) { root.innerHTML = `<div class="container-sm"><div class="alert alert-error">${escapeHtml(e.message)}</div></div>`; return; }
 
   root.innerHTML = `
     <div class="container-sm">
@@ -69,14 +73,11 @@ export async function mountGuestChat(root, code) {
       const join = await api.post(`/api/invites/${code}/join`, {
         display_name: name, public_key: kp.publicKeyB64,
       });
-      // Derive inviteKey from code + salt, unwrap chatKey
       const chatKey = await unwrapChatKeyWithInvite(join.wrapped_key_for_invite, code, join.invite_salt);
-      // Wrap chatKey with our own public key and upload
       const wrappedMine = await wrapChatKey(chatKey, kp.publicKeyB64);
       setToken(join.guest_token);
       await api.post(`/api/chats/${join.chat.id}/my-key`, { wrapped_chat_key: wrappedMine });
 
-      // Save guest session info
       state.isGuest = true;
       state.guestToken = join.guest_token;
       state.privateKey = kp.privateKey;
@@ -87,7 +88,6 @@ export async function mountGuestChat(root, code) {
 
       chatKeyCache.set(join.chat.id, chatKey);
 
-      // Save to localStorage so guest can return
       localStorage.setItem('veilchat.guest', JSON.stringify({
         token: join.guest_token,
         chatId: join.chat.id,
@@ -110,7 +110,6 @@ async function renderGuestChatRoom(root, chat, participantId, chatKey, privateKe
   state.currentChat = chat;
   state.currentChatKey = chatKey;
   state.currentParticipantId = participantId;
-  // Build synthetic chat state
   const data = await api.get(`/api/chats/${chat.id}`);
   currentChatState = {
     chat: data.chat,
@@ -167,10 +166,8 @@ function renderChatRoom(root, ctx, isGuest = false) {
   const attachBtn = root.querySelector('#attach-btn');
   const typing = root.querySelector('#typing');
 
-  // Load messages
   loadMessages(chatId, chatKey, body, participants);
 
-  // Socket setup
   const sock = ensureSocket();
   if (sock) {
     sock.emit('chat:join', { chatId });
@@ -196,7 +193,6 @@ function renderChatRoom(root, ctx, isGuest = false) {
     });
   }
 
-  // Send
   async function sendMessage() {
     const text = input.value.trim();
     if (!text) return;
@@ -222,7 +218,6 @@ function renderChatRoom(root, ctx, isGuest = false) {
     if (sock) sock.emit('typing', { chatId, typing: false });
   });
 
-  // Attach media
   attachBtn.onclick = () => {
     const fileInput = document.createElement('input');
     fileInput.type = 'file';
@@ -235,7 +230,6 @@ function renderChatRoom(root, ctx, isGuest = false) {
     fileInput.click();
   };
 
-  // Invite modal
   const inviteBtn = root.querySelector('#invite-btn');
   if (inviteBtn) inviteBtn.onclick = () => openInviteModal(root, chat, chatKey, chatId, participants);
   const settingsBtn = root.querySelector('#settings-btn');
@@ -298,7 +292,6 @@ async function appendMessage(body, m, chatKey, participants, myId) {
 }
 
 async function renderMedia(chatKey, m) {
-  // m.media_id, m.ciphertext = encrypted filename? We store ciphertext as encrypted filename for media messages
   let filename = 'file', mime = 'application/octet-stream';
   try {
     const meta = JSON.parse(await decryptText(chatKey, m.ciphertext, m.iv));
@@ -307,8 +300,7 @@ async function renderMedia(chatKey, m) {
   const mediaId = m.media_id;
   if (!mediaId) return '<em class="small">[media missing]</em>';
 
-  // Download encrypted blob
-  let blobUrl = null, downloadUrl = null;
+  let blobUrl = null;
   try {
     const token = getToken();
     const res = await fetch(`/api/media/${mediaId}`, { headers: { Authorization: `Bearer ${token}` } });
@@ -333,7 +325,7 @@ async function renderMedia(chatKey, m) {
 }
 
 async function uploadMedia(file, chatId, chatKey) {
-  const toastEl = toast(`Uploading ${file.name}...`, '');
+  toast(`Uploading ${file.name}...`, '');
   try {
     const buf = await file.arrayBuffer();
     const { ciphertext, iv } = await encryptBytes(chatKey, buf);
@@ -345,7 +337,6 @@ async function uploadMedia(file, chatId, chatKey) {
     form.append('blob', new Blob([ciphertext]), 'encrypted.bin');
     const { media_id } = await api.upload('/api/media/upload', form);
 
-    // Send message referencing this media
     const meta = await encryptText(chatKey, JSON.stringify({ name: file.name, mime: file.type }));
     await api.post(`/api/chats/${chatId}/messages`, {
       ciphertext: meta.ciphertext, iv: meta.iv, type: 'media', media_id,
