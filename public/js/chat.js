@@ -259,7 +259,7 @@ export async function mountGuestChatResume(root, g) {
     localStorage.removeItem('veilchat.guest');
     setToken(null);
     state.isGuest = false;
-    location.href = '/';
+    showGuestLeftScreen(root, g?.chatName || 'Chat');
   }
 }
 
@@ -292,15 +292,25 @@ function renderChatRoom(root, ctx) {
     <div id="invite-modal" class="hidden"></div>
   `;
 
+  /* ---- Guest Leave: NO homepage redirect. Just show a closed screen ---- */
   const leaveBtn = root.querySelector('#leave-btn');
   if (leaveBtn) leaveBtn.onclick = () => {
-    if (confirm('Leave this conversation? You can return with the same link on this device.')) {
-      localStorage.removeItem('veilchat.guest');
-      setToken(null);
-      state.isGuest = false;
-      location.href = '/';
-    }
+    if (!confirm('Leave this chat? You can rejoin with the same link on this device.')) return;
+    const chatName = chat.name || 'Chat';
+    localStorage.removeItem('veilchat.guest');
+    setToken(null);
+    state.isGuest = false;
+    state.privateKey = null;
+    state.publicKeyB64 = null;
+    state.currentChat = null;
+    state.currentChatKey = null;
+    state.currentParticipantId = null;
+    if (state.socket) { state.socket.disconnect(); state.socket = null; }
+    socket = null;
+    chatKeyCache.clear();
+    showGuestLeftScreen(root, chatName);
   };
+
   const backBtn = root.querySelector('#back-btn');
   if (backBtn) backBtn.onclick = () => navigate('dashboard');
 
@@ -374,6 +384,44 @@ function renderChatRoom(root, ctx) {
     const settingsBtn = root.querySelector('#settings-btn');
     if (settingsBtn) settingsBtn.onclick = () => openSettingsModal(root, chat, chatId, participants, my_participant);
   }
+}
+
+/* ==================== GUEST "LEFT CHAT" SCREEN (no homepage redirect) ==================== */
+function showGuestLeftScreen(root, chatName) {
+  root.innerHTML = `
+    <div class="chat-room" style="height:100dvh;max-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center">
+      <div class="card" style="max-width:420px;width:100%">
+        <div style="font-size:2.4rem;margin-bottom:8px">👋</div>
+        <h2>You left "${escapeHtml(chatName)}"</h2>
+        <p class="muted small" style="margin:10px 0 18px">
+          Your encrypted session on this device was closed. To come back to this exact inbox, reopen the personal link or invite link you used.
+        </p>
+        <button class="btn btn-primary btn-block" id="rejoin-btn">Rejoin</button>
+        <button class="btn btn-block mt" id="close-tab-btn">Close tab</button>
+      </div>
+    </div>
+  `;
+
+  root.querySelector('#rejoin-btn').onclick = () => {
+    // Try to reopen the current chat URL (device token will let the server recognize this device)
+    const currentChatId = location.pathname.split('/').pop();
+    if (currentChatId && currentChatId !== 'chat') {
+      // We don't have the key anymore; go back to the personal link if we know it,
+      // otherwise re-render will ask for a name.
+      location.reload();
+    } else {
+      location.reload();
+    }
+  };
+
+  root.querySelector('#close-tab-btn').onclick = () => {
+    window.close();
+    // Some browsers won't allow window.close(); keep a fallback message
+    setTimeout(() => {
+      root.querySelector('#close-tab-btn').textContent = 'You can safely close this tab';
+      root.querySelector('#close-tab-btn').disabled = true;
+    }, 200);
+  };
 }
 
 /* ==================== MESSAGES ==================== */
