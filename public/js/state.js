@@ -13,7 +13,6 @@ export const state = {
   route: { name: 'landing', params: {} },
 };
 
-/* ===== Secure IndexedDB storage for the private key ===== */
 const DB_NAME = 'veilchat-keys';
 const STORE = 'keys';
 const KEY_ID = 'user-private-key';
