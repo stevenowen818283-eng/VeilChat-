@@ -6,6 +6,7 @@ import {
   wrapChatKey, generateChatKey,
 } from './crypto.js';
 
+/* ---------- NAV ---------- */
 export function renderNav() {
   const nav = document.createElement('nav');
   nav.className = 'nav';
@@ -40,6 +41,7 @@ export function renderNav() {
   return nav;
 }
 
+/* ---------- LANDING ---------- */
 export function landingPage(root) {
   root.innerHTML = `
     <section class="hero">
@@ -51,12 +53,29 @@ export function landingPage(root) {
         <a class="btn" href="/login" data-nav>Log in</a>
       </div>
     </section>
+    <div class="container">
+      <div class="features">
+        <div class="feature"><div class="ico">🔒</div><h3>End-to-end encryption</h3>
+          <p>Messages and media are encrypted with AES-GCM in your browser. The server only ever sees ciphertext.</p></div>
+        <div class="feature"><div class="ico">🔗</div><h3>Personal link</h3>
+          <p>Share your personal link. Every person who opens it gets their own private 1-to-1 inbox with you.</p></div>
+        <div class="feature"><div class="ico">♾️</div><h3>Unlimited chats</h3>
+          <p>Create as many private rooms as you want — family, business, personal. Each is fully independent.</p></div>
+        <div class="feature"><div class="ico">📎</div><h3>Encrypted media</h3>
+          <p>Images, videos up to 250 MB, voice notes and files are encrypted before upload.</p></div>
+        <div class="feature"><div class="ico">👑</div><h3>Owner controls</h3>
+          <p>Rename, revoke links, remove participants, rotate keys, enable disappearing messages.</p></div>
+        <div class="feature"><div class="ico">🛡️</div><h3>Authenticator security</h3>
+          <p>Two-factor authentication is mandatory. Password recovery is verified with your authenticator app.</p></div>
+      </div>
+    </div>
   `;
   root.querySelectorAll('[data-nav]').forEach(a => {
     a.onclick = (e) => { e.preventDefault(); navigate(a.getAttribute('href').replace('/', '')); };
   });
 }
 
+/* ---------- REGISTER ---------- */
 export function registerPage(root) {
   root.innerHTML = `
     <div class="container-sm">
@@ -138,6 +157,7 @@ export function registerPage(root) {
   };
 }
 
+/* ---------- LOGIN ---------- */
 export function loginPage(root) {
   root.innerHTML = `
     <div class="container-sm">
@@ -172,7 +192,6 @@ export function loginPage(root) {
     try {
       const res = await api.post('/api/auth/login', { identifier, password });
       if (res.token) {
-        // Admin direct login
         setToken(res.token);
         state.user = res.user;
         state.publicKeyB64 = res.user.public_key;
@@ -211,6 +230,7 @@ export function loginPage(root) {
   };
 }
 
+/* ---------- FORGOT PASSWORD ---------- */
 export function forgotPage(root) {
   root.innerHTML = `
     <div class="container-sm">
@@ -225,6 +245,7 @@ export function forgotPage(root) {
           <div class="field"><label>New password</label><input id="np" type="password"></div>
           <div class="field"><label>Confirm new password</label><input id="np2" type="password"></div>
           <div class="field"><label>Authenticator code</label><input id="code" inputmode="numeric" maxlength="6"></div>
+          <div class="alert alert-info small">We'll generate a fresh encryption keypair for you.</div>
           <button class="btn btn-primary btn-block" id="fp-complete">Reset password</button>
         </div>
       </div>
@@ -259,10 +280,21 @@ export function forgotPage(root) {
   };
 }
 
+/* ---------- DASHBOARD (with personal link card) ---------- */
 export async function dashboardPage(root) {
   if (!state.user) return navigate('login');
+  const personal = `${location.origin}/u/${state.user.username}`;
   root.innerHTML = `
     <div class="container">
+      <div class="card mb">
+        <h2>Your personal link</h2>
+        <p class="muted small">Anyone who opens this link enters <strong>their own private chat with you</strong>. They just type their name — no account, no invite button. Each person gets a separate inbox.</p>
+        <div class="invite-row" style="margin-top:10px">
+          <code>${personal}</code>
+          <button class="btn btn-sm" id="copy-personal">Copy</button>
+        </div>
+        <p class="small muted" style="margin-top:6px">On the same phone, opening the link again goes straight back to their existing chat.</p>
+      </div>
       <div class="dash-head">
         <div>
           <h2>Your conversations</h2>
@@ -273,6 +305,9 @@ export async function dashboardPage(root) {
       <div id="chats-grid" class="chat-grid"><p class="muted">Loading...</p></div>
     </div>
   `;
+  root.querySelector('#copy-personal').onclick = () => {
+    navigator.clipboard.writeText(personal).then(() => toast('Personal link copied', 'success'));
+  };
   root.querySelectorAll('[data-nav]').forEach(a => {
     a.onclick = (e) => { e.preventDefault(); navigate(a.getAttribute('href').replace('/', '')); };
   });
@@ -280,32 +315,22 @@ export async function dashboardPage(root) {
     const { chats } = await api.get('/api/chats');
     state.chats = chats;
     const grid = root.querySelector('#chats-grid');
-    if (!chats.length) {
-      grid.innerHTML = `<p class="muted">No conversations yet. Click "New chat" to create your first encrypted room.</p>`;
-      return;
-    }
+    if (!chats.length) { grid.innerHTML = `<p class="muted">No conversations yet. Click "New chat" to create your first encrypted room.</p>`; return; }
     grid.innerHTML = chats.map(c => `
       <div class="chat-card" data-id="${c.id}">
         <div class="row between">
           <span class="name">${escapeHtml(c.name)}</span>
           ${c.closed ? '<span class="badge closed">Closed</span>' : '<span class="badge">Active</span>'}
         </div>
-        <div class="meta">
-          <span>${c.participant_count} participant${c.participant_count === 1 ? '' : 's'}</span>
-          <span>${c.message_count} message${c.message_count === 1 ? '' : 's'}</span>
-        </div>
-        <div class="meta">
-          <span>${c.my_role === 'owner' ? '👑 Owner' : '👤 Member'}</span>
-          <span>${new Date(c.created_at).toLocaleDateString()}</span>
-        </div>
+        <div class="meta"><span>${c.participant_count} participant${c.participant_count === 1 ? '' : 's'}</span><span>${c.message_count} message${c.message_count === 1 ? '' : 's'}</span></div>
+        <div class="meta"><span>${c.my_role === 'owner' ? '👑 Owner' : '👤 Member'}</span><span>${new Date(c.created_at).toLocaleDateString()}</span></div>
       </div>
     `).join('');
-    grid.querySelectorAll('.chat-card').forEach(el => {
-      el.onclick = () => navigate('chat', { id: el.dataset.id });
-    });
+    grid.querySelectorAll('.chat-card').forEach(el => { el.onclick = () => navigate('chat', { id: el.dataset.id }); });
   } catch (e) { toast(e.message || 'Failed to load chats', 'error'); }
 }
 
+/* ---------- NEW CHAT ---------- */
 export function newChatPage(root) {
   if (!state.user) return navigate('login');
   if (!state.privateKey || !state.publicKeyB64) {
@@ -340,13 +365,11 @@ export function newChatPage(root) {
       });
       toast('Chat created', 'success');
       navigate('chat', { id: chat.id });
-    } catch (e) {
-      toast(e.message || 'Failed', 'error');
-      btn.disabled = false; btn.textContent = 'Create encrypted chat';
-    }
+    } catch (e) { toast(e.message || 'Failed', 'error'); btn.disabled = false; btn.textContent = 'Create encrypted chat'; }
   };
 }
 
+/* ---------- PROFILE ---------- */
 export async function profilePage(root) {
   if (!state.user) return navigate('login');
   root.innerHTML = `
@@ -373,24 +396,105 @@ export async function profilePage(root) {
   };
 }
 
+/* ---------- SECURITY ---------- */
 export async function securityPage(root) {
   if (!state.user) return navigate('login');
   root.innerHTML = `
     <div class="container">
-      <div class="card"><h2>Account security</h2></div>
+      <div class="card">
+        <h2>Account security</h2>
+        <p class="muted">Two-factor authentication is <span class="pill">Enabled</span></p>
+        <div class="row mt" style="align-items:center;gap:10px">
+          <input type="checkbox" id="notif" ${state.user.login_notifications ? 'checked' : ''}>
+          <label for="notif">Email me about new logins</label>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Active sessions</h2>
+        <div id="sessions"><p class="muted">Loading...</p></div>
+      </div>
+      <div class="card">
+        <h2>Recent login history</h2>
+        <div id="logins"><p class="muted">Loading...</p></div>
+      </div>
+    </div>
+  `;
+  root.querySelector('#notif').onchange = async (e) => {
+    await api.patch('/api/auth/me/security', { login_notifications: e.target.checked });
+    toast('Saved', 'success');
+  };
+  try {
+    const { sessions } = await api.get('/api/auth/me/sessions');
+    root.querySelector('#sessions').innerHTML = sessions.map(s => `
+      <div class="row between" style="padding:8px 0;border-bottom:1px solid var(--border)">
+        <div>
+          <div class="small">${escapeHtml(s.user_agent || 'Unknown device')}</div>
+          <div class="small muted">${escapeHtml(s.ip || '')} · ${new Date(s.created_at).toLocaleString()}</div>
+        </div>
+        ${s.revoked ? '<span class="pill">Revoked</span>' :
+          `<button class="btn btn-sm" data-revoke="${s.id}">Revoke</button>`}
+      </div>
+    `).join('');
+    root.querySelectorAll('[data-revoke]').forEach(b => {
+      b.onclick = async () => {
+        await api.del(`/api/auth/me/sessions/${b.dataset.revoke}`);
+        toast('Session revoked', 'success');
+        securityPage(root);
+      };
+    });
+    const { events } = await api.get('/api/auth/me/login-history');
+    root.querySelector('#logins').innerHTML = events.length ? events.map(e => `
+      <div class="small" style="padding:6px 0;border-bottom:1px solid var(--border)">
+        ${new Date(e.created_at).toLocaleString()} — ${escapeHtml(e.ip || '')}
+      </div>
+    `).join('') : '<p class="muted">No recent logins</p>';
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+/* ---------- PRIVACY ---------- */
+export async function privacyPage(root) {
+  if (!state.user) return navigate('login');
+  root.innerHTML = `
+    <div class="container-sm">
+      <div class="card">
+        <h2>Privacy settings</h2>
+        <p class="muted mb">VeilChat encrypts everything client-side. Here's how your data is handled:</p>
+        <ul style="padding-left:20px;line-height:1.8;color:var(--fg2)">
+          <li><strong>Messages:</strong> encrypted with AES-GCM in your browser. Server stores only ciphertext.</li>
+          <li><strong>Media:</strong> encrypted before upload. Server stores encrypted blobs.</li>
+          <li><strong>Private key:</strong> encrypted with your password (PBKDF2) and stored encrypted.</li>
+          <li><strong>Chat keys:</strong> wrapped with each participant's RSA public key.</li>
+          <li><strong>Invite links:</strong> the code is the secret that unlocks the chat key for guests.</li>
+        </ul>
+        <div class="divider"></div>
+        <p class="small muted">Screenshot protection: websites cannot fully prevent screenshots on other devices. We recommend using privacy-respecting hardware if this matters to you.</p>
+      </div>
     </div>
   `;
 }
 
-export async function privacyPage(root) {
-  if (!state.user) return navigate('login');
-  root.innerHTML = `<div class="container-sm"><div class="card"><h2>Privacy settings</h2></div></div>`;
-}
-
+/* ---------- HELP ---------- */
 export function helpPage(root) {
-  root.innerHTML = `<div class="container"><div class="card"><h2>Help & Support</h2></div></div>`;
+  root.innerHTML = `
+    <div class="container">
+      <div class="card">
+        <h2>Help & Support</h2>
+        <h3 style="margin-top:14px">How do I create a chat?</h3>
+        <p class="muted">Sign up, go to your dashboard, click "New chat". A unique encryption key is generated in your browser.</p>
+        <h3 style="margin-top:14px">What is my personal link?</h3>
+        <p class="muted">Your dashboard shows <code>/u/yourusername</code>. Share it. Each person who opens it types their name and lands in their own private 1-to-1 chat with you.</p>
+        <h3 style="margin-top:14px">Can the server read my messages?</h3>
+        <p class="muted">No. All messages and media are encrypted with AES-GCM in your browser. The server only stores ciphertext.</p>
+        <h3 style="margin-top:14px">What if I lose my password?</h3>
+        <p class="muted">Use "Forgot password" and verify with your authenticator app. Your keys will be regenerated.</p>
+        <h3 style="margin-top:14px">Contact</h3>
+        <p class="muted">Email support@veilchat.example</p>
+      </div>
+    </div>
+  `;
 }
 
+/* ---------- helpers ---------- */
 function escapeHtml(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function escapeAttr(s) { return escapeHtml(s); }
 export { escapeHtml };
