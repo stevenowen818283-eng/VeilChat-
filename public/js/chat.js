@@ -257,7 +257,6 @@ export async function mountGuestChatResume(root, g) {
     localStorage.removeItem('veilchat.guest');
     setToken(null);
     state.isGuest = false;
-    // Re-ask for name on the same screen (never leave to homepage)
     history.replaceState({}, '', location.pathname);
     import('./main.js').then(m => m.render());
   }
@@ -292,7 +291,7 @@ function renderChatRoom(root, ctx) {
     <div id="invite-modal" class="hidden"></div>
   `;
 
-  /* ---- Guests have NO Leave button (they stay in the chat) ---- */
+  /* Guests have NO buttons in the header — no Leave, no Back, no anything */
   const backBtn = root.querySelector('#back-btn');
   if (backBtn) backBtn.onclick = () => navigate('dashboard');
 
