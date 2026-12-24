@@ -1,5 +1,5 @@
 import { api, getToken, setToken } from './api.js';
-import { state, loadPrivateKey, clearPrivateKey } from './state.js';
+import { state, loadPrivateKey, clearPrivateKey, getDeviceToken } from './state.js';
 import { importPrivateKeyRaw } from './crypto.js';
 import * as views from './views.js';
 import * as chat from './chat.js';
@@ -15,10 +15,10 @@ function hashFor(name, params) {
   if (name === 'landing') return '/';
   if (name === 'chat' && params.id) return `/chat/${params.id}`;
   if (name === 'guest-chat' && params.code) return `/join/${params.code}`;
+  if (name === 'personal-link' && params.username) return `/u/${params.username}`;
   if (name === 'admin') return '/admin';
   return `/${name}`;
 }
-
 function getStoredGuest() {
   try {
     const raw = localStorage.getItem('veilchat.guest');
@@ -28,7 +28,6 @@ function getStoredGuest() {
     return g;
   } catch { return null; }
 }
-
 function parseRoute() {
   const p = location.pathname;
   if (p === '/') return { name: 'landing' };
@@ -42,13 +41,12 @@ function parseRoute() {
   if (p === '/privacy') return { name: 'privacy' };
   if (p === '/help') return { name: 'help' };
   if (p === '/admin') return { name: 'admin' };
-
   const mChat = p.match(/^\/chat\/([^/]+)$/);
   if (mChat) return { name: 'chat', params: { id: mChat[1] } };
-
   const mJoin = p.match(/^\/join\/([^/]+)$/);
   if (mJoin) return { name: 'guest-chat', params: { code: mJoin[1] } };
-
+  const mU = p.match(/^\/u\/([^/]+)$/);
+  if (mU) return { name: 'personal-link', params: { username: mU[1] } };
   return { name: 'landing' };
 }
 
@@ -59,11 +57,10 @@ export function toast(msg, type = '') {
   el.className = `toast ${type}`;
   el.textContent = msg;
   document.getElementById('toast-root').appendChild(el);
-  setTimeout(() => el.remove(), 3500);
+  setTimeout(() => el.remove(), 3200);
 }
 
 export async function hydrateSession() {
-  // If a guest session is stored, restore it and do NOT call /api/auth/me.
   const g = getStoredGuest();
   if (g && g.token) {
     setToken(g.token);
@@ -71,14 +68,10 @@ export async function hydrateSession() {
     state.guestToken = g.token;
     state.currentParticipantId = g.participantId;
     state.publicKeyB64 = g.publicKeyB64;
-    try {
-      const { importPrivateKeyRaw } = await import('./crypto.js');
-      state.privateKey = await importPrivateKeyRaw(g.privateKeyB64);
-    } catch {}
+    try { state.privateKey = await importPrivateKeyRaw(g.privateKeyB64); } catch {}
     state.currentChat = { id: g.chatId, name: g.chatName, key_version: g.key_version || 1 };
     return;
   }
-
   const t = getToken();
   if (!t) return;
   try {
@@ -86,12 +79,8 @@ export async function hydrateSession() {
     state.user = user;
     state.publicKeyB64 = user.public_key;
     const stored = await loadPrivateKey();
-    if (stored?.privKeyB64) {
-      state.privateKey = await importPrivateKeyRaw(stored.privKeyB64);
-    }
-  } catch (e) {
-    setToken(null);
-  }
+    if (stored?.privKeyB64) state.privateKey = await importPrivateKeyRaw(stored.privKeyB64);
+  } catch { setToken(null); }
 }
 
 export async function logout() {
@@ -111,48 +100,38 @@ export async function render() {
   state.route = route;
   root.innerHTML = '';
 
-  /* ---------- GUEST MODE (chat only — no navbar, no site pages) ---------- */
+  /* ---------- GUEST MODE ---------- */
   const g = getStoredGuest();
   if (g && g.chatId) {
-    // If the user is on /join/CODE, clear the old guest and re-join with the new code.
     if (route.name === 'guest-chat') {
       localStorage.removeItem('veilchat.guest');
       state.isGuest = false;
       return chat.mountGuestChat(root, route.params.code);
     }
-
-    // If on /chat/:id matching their guest chat, render the guest chat room.
+    if (route.name === 'personal-link') {
+      return chat.mountPersonalLink(root, route.params.username);
+    }
     if (route.name === 'chat' && route.params.id === g.chatId) {
-      // Hydrate keys from storage if needed
       try {
         if (!state.privateKey) {
           const { importPrivateKeyRaw } = await import('./crypto.js');
           state.privateKey = await importPrivateKeyRaw(g.privateKeyB64);
         }
-        const { importChatKeyRaw } = await import('./crypto.js');
-        const { unwrapChatKeyWithInvite } = await import('./crypto.js');
-        // We stored the invite code, salt, wrapped key at join time to re-derive the chat key.
-        // If not stored, fall back to asking the server for the wrapped key for this participant.
-        // But in chat.js we will have stored chat key raw + salt + code in localStorage for guests.
         state.guestChat = g;
         return chat.mountGuestChatResume(root, g);
       } catch (e) {
-        // If keys cannot be restored, clear and send to landing.
         localStorage.removeItem('veilchat.guest');
         return render();
       }
     }
-
-    // Any other route while a guest exists: force them into their chat only.
     history.replaceState({}, '', `/chat/${g.chatId}`);
     state.guestChat = g;
     return chat.mountGuestChatResume(root, g);
   }
 
   /* ---------- NORMAL MODE ---------- */
-  if (route.name === 'guest-chat') {
-    return chat.mountGuestChat(root, route.params.code);
-  }
+  if (route.name === 'guest-chat') return chat.mountGuestChat(root, route.params.code);
+  if (route.name === 'personal-link') return chat.mountPersonalLink(root, route.params.username);
 
   root.appendChild(views.renderNav());
   const page = document.createElement('div');
