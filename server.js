@@ -4,6 +4,7 @@ const helmet = require('helmet');
 const cors = require('cors');
 const cookieParser = require('cookie-parser');
 const rateLimit = require('express-rate-limit');
+const compression = require('compression');
 const http = require('http');
 const path = require('path');
 const fs = require('fs');
@@ -16,24 +17,47 @@ const messageRoutes = require('./src/messages');
 const inviteRoutes = require('./src/invites');
 const mediaRoutes = require('./src/media');
 const adminRoutes = require('./src/admin');
+const personalRoutes = require('./src/personal');
 const realtime = require('./src/realtime');
 const { pool } = require('./db');
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server, { cors: { origin: true, credentials: true } });
+const io = new Server(server, {
+  cors: { origin: true, credentials: true },
+  maxHttpBufferSize: 5 * 1024 * 1024,
+});
 
 const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(__dirname, 'uploads');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
 app.set('io', io);
+
+/* Gzip compression — makes the site much faster */
+app.use(compression({ threshold: 512 }));
+
 app.use(helmet({ contentSecurityPolicy: false, crossOriginEmbedderPolicy: false }));
 app.use(cors({ origin: true, credentials: true }));
 app.use(cookieParser());
-app.use(express.json({ limit: '2mb' }));
-app.use(express.urlencoded({ extended: true }));
-app.use('/api/', rateLimit({ windowMs: 60_000, limit: 240, standardHeaders: true }));
-app.use('/api/auth/', rateLimit({ windowMs: 60_000, limit: 30 }));
+app.use(express.json({ limit: '4mb' }));
+app.use(express.urlencoded({ extended: true, limit: '4mb' }));
+
+/* Static files with caching */
+app.use(express.static(path.join(__dirname, 'public'), {
+  extensions: ['html'],
+  maxAge: '7d',
+  setHeaders: (res, filePath) => {
+    if (/\.(js|css|svg|png|jpg|webp|woff2)$/.test(filePath)) {
+      res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
+    } else if (filePath.endsWith('.html')) {
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+  },
+}));
+
+app.use('/api/', rateLimit({ windowMs: 60_000, limit: 900, standardHeaders: true }));
+app.use('/api/auth/', rateLimit({ windowMs: 60_000, limit: 120 }));
+
 app.use(auth);
 
 app.use('/api/auth', authRoutes);
@@ -42,15 +66,17 @@ app.use('/api/chats', messageRoutes);
 app.use('/api/invites', inviteRoutes);
 app.use('/api/media', mediaRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/personal', personalRoutes);
 
 app.get('/api/health', (_, res) => res.json({ ok: true, name: 'VeilChat' }));
 
-app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
+/* SPA fallbacks */
+app.get('/join/:code', (_, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+app.get('/u/:username', (_, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 app.get('*', (req, res, next) => {
-  if (req.path.startsWith('/api/') || req.path.startsWith('/join/')) return next();
+  if (req.path.startsWith('/api/') || req.path.startsWith('/join/') || req.path.startsWith('/u/')) return next();
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
-app.get('/join/:code', (_, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 
 realtime.init(io);
 
