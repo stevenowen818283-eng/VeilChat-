@@ -1,9 +1,9 @@
-import { api, getToken, setToken } from './api.js';
-import { state, loadPrivateKey, clearPrivateKey, getDeviceToken } from './state.js';
-import { importPrivateKeyRaw } from './crypto.js';
-import * as views from './views.js';
-import * as chat from './chat.js';
-import * as admin from './admin.js';
+import { api, getToken, setToken } from './api.js?v=10';
+import { state, loadPrivateKey, clearPrivateKey, getDeviceToken } from './state.js?v=10';
+import { importPrivateKeyRaw } from './crypto.js?v=10';
+import * as views from './views.js?v=10';
+import * as chat from './chat.js?v=10';
+import * as admin from './admin.js?v=10';
 
 const root = document.getElementById('app');
 
@@ -95,7 +95,6 @@ export async function logout() {
   navigate('landing');
 }
 
-/* ==================== RENDER ==================== */
 export async function render() {
   const route = parseRoute();
   state.route = route;
@@ -103,7 +102,6 @@ export async function render() {
 
   const storedGuest = getStoredGuest();
 
-  /* ---------- ACTIVE GUEST MODE — locked to their chat ---------- */
   if (storedGuest && storedGuest.chatId) {
     if (route.name === 'guest-chat') {
       localStorage.removeItem('veilchat.guest');
@@ -116,7 +114,7 @@ export async function render() {
     if (route.name === 'chat' && route.params.id === storedGuest.chatId) {
       try {
         if (!state.privateKey) {
-          const { importPrivateKeyRaw } = await import('./crypto.js');
+          const { importPrivateKeyRaw } = await import('./crypto.js?v=10');
           state.privateKey = await importPrivateKeyRaw(storedGuest.privateKeyB64);
         }
         state.guestChat = storedGuest;
@@ -133,7 +131,6 @@ export async function render() {
     return chat.mountGuestChatResume(root, storedGuest);
   }
 
-  /* ---------- NORMAL MODE ---------- */
   if (route.name === 'guest-chat') return chat.mountGuestChat(root, route.params.code);
   if (route.name === 'personal-link') return chat.mountPersonalLink(root, route.params.username);
 
