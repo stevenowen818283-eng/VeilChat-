@@ -33,7 +33,7 @@ fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
 app.set('io', io);
 
-/* Gzip compression — makes the site much faster */
+/* Gzip compression */
 app.use(compression({ threshold: 512 }));
 
 app.use(helmet({ contentSecurityPolicy: false, crossOriginEmbedderPolicy: false }));
@@ -42,15 +42,16 @@ app.use(cookieParser());
 app.use(express.json({ limit: '4mb' }));
 app.use(express.urlencoded({ extended: true, limit: '4mb' }));
 
-/* Static files with caching */
+/* Static files — HTML is NEVER cached so JS/CSS versions update immediately */
 app.use(express.static(path.join(__dirname, 'public'), {
   extensions: ['html'],
-  maxAge: '7d',
   setHeaders: (res, filePath) => {
-    if (/\.(js|css|svg|png|jpg|webp|woff2)$/.test(filePath)) {
+    if (filePath.endsWith('.html')) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    } else {
       res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
-    } else if (filePath.endsWith('.html')) {
-      res.setHeader('Cache-Control', 'no-cache');
     }
   },
 }));
@@ -70,12 +71,18 @@ app.use('/api/personal', personalRoutes);
 
 app.get('/api/health', (_, res) => res.json({ ok: true, name: 'VeilChat' }));
 
-/* SPA fallbacks */
-app.get('/join/:code', (_, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
-app.get('/u/:username', (_, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+/* SPA fallbacks — always serve fresh index.html */
+function sendIndex(req, res) {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+}
+app.get('/join/:code', sendIndex);
+app.get('/u/:username', sendIndex);
 app.get('*', (req, res, next) => {
   if (req.path.startsWith('/api/') || req.path.startsWith('/join/') || req.path.startsWith('/u/')) return next();
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+  sendIndex(req, res);
 });
 
 realtime.init(io);
