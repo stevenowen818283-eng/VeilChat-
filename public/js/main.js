@@ -6,7 +6,6 @@ import * as chat from './chat.js';
 import * as admin from './admin.js';
 
 const root = document.getElementById('app');
-const GUEST_LEFT_KEY = 'veilchat.guestLeft';
 
 function navigate(name, params = {}) {
   history.pushState({ name, params }, '', hashFor(name, params));
@@ -28,16 +27,6 @@ function getStoredGuest() {
     if (!g?.token || !g?.chatId || !g?.privateKeyB64) return null;
     return g;
   } catch { return null; }
-}
-function getGuestLeft() {
-  try {
-    const raw = localStorage.getItem(GUEST_LEFT_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch { return null; }
-}
-export function setGuestLeft(obj) {
-  if (!obj) localStorage.removeItem(GUEST_LEFT_KEY);
-  else localStorage.setItem(GUEST_LEFT_KEY, JSON.stringify(obj));
 }
 function parseRoute() {
   const p = location.pathname;
@@ -101,109 +90,9 @@ export async function logout() {
   state.publicKeyB64 = null;
   state.isGuest = false;
   localStorage.removeItem('veilchat.guest');
-  setGuestLeft(null);
   await clearPrivateKey();
   if (state.socket) { state.socket.disconnect(); state.socket = null; }
   navigate('landing');
-}
-
-/* ==================== HELPERS ==================== */
-function escapeHtml(s) {
-  return String(s ?? '').replace(/[&<>"']/g, c => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-  }[c]));
-}
-
-/* ==================== BLANK "LEFT" SCREEN ==================== */
-function renderGuestLeftScreen(root, info) {
-  const { chatName } = info || {};
-  root.innerHTML = `
-    <div style="
-      min-height:100dvh;min-height:100vh;
-      display:flex;align-items:center;justify-content:center;
-      padding:24px;background:#0a0c12;
-    ">
-      <div style="
-        background:#11141d;border:1px solid #252b3b;border-radius:14px;
-        padding:26px;max-width:420px;width:100%;text-align:center;
-        box-shadow:0 10px 30px rgba(0,0,0,.4);
-      ">
-        <div style="font-size:2.4rem;margin-bottom:8px">👋</div>
-        <h2 style="font-size:1.15rem;margin-bottom:8px;color:#e8ecf5">
-          ${chatName ? `You left "${escapeHtml(chatName)}"` : 'You left the chat'}
-        </h2>
-        <p style="color:#9aa3b8;font-size:.9rem;line-height:1.5;margin-bottom:18px">
-          Reload this page to enter your name again and start a fresh chat.
-        </p>
-        <button id="reload-btn" style="
-          width:100%;padding:11px 18px;border-radius:9px;border:none;
-          background:linear-gradient(135deg,#7c5cff,#5c3dff);color:#fff;
-          font-weight:600;cursor:pointer;min-height:44px;font-size:16px;
-        ">Reload</button>
-      </div>
-    </div>
-  `;
-  root.querySelector('#reload-btn').onclick = () => location.reload();
-}
-
-/* ==================== ASK-NAME SCREEN FOR RETURNING GUESTS ==================== */
-function renderGuestNameScreen(root, { kind, code, username }) {
-  root.innerHTML = `
-    <div style="
-      min-height:100dvh;min-height:100vh;
-      display:flex;align-items:center;justify-content:center;
-      padding:24px;background:#0a0c12;
-    ">
-      <div style="
-        background:#11141d;border:1px solid #252b3b;border-radius:14px;
-        padding:26px;max-width:420px;width:100%;
-        box-shadow:0 10px 30px rgba(0,0,0,.4);
-      ">
-        <h2 style="font-size:1.15rem;margin-bottom:10px;color:#e8ecf5;text-align:center">
-          Enter your name to continue
-        </h2>
-        <p style="color:#9aa3b8;font-size:.88rem;line-height:1.5;margin-bottom:16px;text-align:center">
-          You're joining a private encrypted chat. Your keys are generated locally.
-        </p>
-        <div style="margin-bottom:12px">
-          <label style="display:block;font-size:.85rem;color:#9aa3b8;margin-bottom:6px;font-weight:500">
-            Your display name
-          </label>
-          <input id="dname" placeholder="e.g. Alex" maxlength="60" autocomplete="off" style="
-            width:100%;padding:12px 14px;border-radius:9px;border:1px solid #252b3b;
-            background:#181c28;color:#e8ecf5;outline:none;font-size:16px;
-          ">
-        </div>
-        <button id="continue-btn" style="
-          width:100%;padding:11px 18px;border-radius:9px;border:none;
-          background:linear-gradient(135deg,#7c5cff,#5c3dff);color:#fff;
-          font-weight:600;cursor:pointer;min-height:44px;font-size:16px;
-        ">Continue</button>
-      </div>
-    </div>
-  `;
-
-  const btn = root.querySelector('#continue-btn');
-  const input = root.querySelector('#dname');
-  input.focus();
-
-  btn.onclick = async () => {
-    const name = input.value.trim() || 'Guest';
-    btn.disabled = true; btn.textContent = 'Please wait...';
-    try {
-      setGuestLeft(null);
-      if (kind === 'personal') {
-        await chat.mountPersonalLink(root, username, name);
-      } else if (kind === 'invite') {
-        await chat.mountGuestChat(root, code, name);
-      } else {
-        location.reload();
-      }
-    } catch (e) {
-      toast(e.message || 'Failed', 'error');
-      btn.disabled = false; btn.textContent = 'Continue';
-    }
-  };
 }
 
 /* ==================== RENDER ==================== */
@@ -212,23 +101,12 @@ export async function render() {
   state.route = route;
   root.innerHTML = '';
 
-  const guestLeft = getGuestLeft();
   const storedGuest = getStoredGuest();
 
-  /* ---------- LEFT-GUEST MODE ---------- */
-  if (guestLeft && !storedGuest) {
-    if (route.name === 'guest-chat') {
-      return renderGuestNameScreen(root, { kind: 'invite', code: route.params.code });
-    }
-    if (route.name === 'personal-link') {
-      return renderGuestNameScreen(root, { kind: 'personal', username: route.params.username });
-    }
-    return renderGuestLeftScreen(root, guestLeft);
-  }
-
-  /* ---------- ACTIVE GUEST MODE ---------- */
+  /* ---------- ACTIVE GUEST MODE (guest stays inside the chat) ---------- */
   if (storedGuest && storedGuest.chatId) {
     if (route.name === 'guest-chat') {
+      // Opening a new invite link while already a guest → switch to that invite
       localStorage.removeItem('veilchat.guest');
       state.isGuest = false;
       return chat.mountGuestChat(root, route.params.code);
@@ -246,14 +124,12 @@ export async function render() {
         return chat.mountGuestChatResume(root, storedGuest);
       } catch (e) {
         localStorage.removeItem('veilchat.guest');
-        setGuestLeft({
-          username: storedGuest.ownerUsername || null,
-          chatName: storedGuest.chatName || 'Chat',
-          code: storedGuest.inviteCode || null,
-        });
+        setToken(null);
+        state.isGuest = false;
         return render();
       }
     }
+    // Any other route → force them back into their chat
     history.replaceState({}, '', `/chat/${storedGuest.chatId}`);
     state.guestChat = storedGuest;
     return chat.mountGuestChatResume(root, storedGuest);
