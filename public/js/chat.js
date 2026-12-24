@@ -267,6 +267,7 @@ function renderChatRoom(root, ctx) {
   const { chat, participants, my_participant, chatKey, chatId, isGuest } = ctx;
   const isOwner = my_participant.role === 'owner';
 
+  /* ===== GUEST HEADER: no buttons at all ===== */
   root.innerHTML = `
     <div class="chat-room" style="height:100dvh;max-height:100dvh;display:flex;flex-direction:column">
       <div class="chat-head">
@@ -275,9 +276,11 @@ function renderChatRoom(root, ctx) {
           <div class="sub">${participants.length} participant${participants.length === 1 ? '' : 's'}</div>
         </div>
         <div class="row">
-          ${!isGuest && isOwner ? '<button class="btn btn-sm" id="invite-btn">🔗 Invite</button>' : ''}
-          ${!isGuest && isOwner ? '<button class="btn btn-sm" id="settings-btn">⚙️</button>' : ''}
-          ${!isGuest ? '<button class="btn btn-sm" id="back-btn">← Back</button>' : ''}
+          ${!isGuest ? `
+            ${isOwner ? '<button class="btn btn-sm" id="invite-btn">🔗 Invite</button>' : ''}
+            ${isOwner ? '<button class="btn btn-sm" id="settings-btn">⚙️</button>' : ''}
+            <button class="btn btn-sm" id="back-btn">← Back</button>
+          ` : ''}
         </div>
       </div>
       <div class="typing-indicator" id="typing"></div>
@@ -291,7 +294,6 @@ function renderChatRoom(root, ctx) {
     <div id="invite-modal" class="hidden"></div>
   `;
 
-  /* Guests have NO buttons in the header — no Leave, no Back, no anything */
   const backBtn = root.querySelector('#back-btn');
   if (backBtn) backBtn.onclick = () => navigate('dashboard');
 
