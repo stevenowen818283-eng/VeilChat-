@@ -36,10 +36,9 @@ app.use('/api/', rateLimit({ windowMs: 60_000, limit: 240, standardHeaders: true
 app.use('/api/auth/', rateLimit({ windowMs: 60_000, limit: 30 }));
 app.use(auth);
 
-// Routes
 app.use('/api/auth', authRoutes);
 app.use('/api/chats', chatRoutes);
-app.use('/api/chats', messageRoutes);      // /api/chats/:chatId/messages
+app.use('/api/chats', messageRoutes);
 app.use('/api/invites', inviteRoutes);
 app.use('/api/media', mediaRoutes);
 app.use('/api/admin', adminRoutes);
@@ -55,7 +54,6 @@ app.get('/join/:code', (_, res) => res.sendFile(path.join(__dirname, 'public', '
 
 realtime.init(io);
 
-// Bootstrap admin user if none exists
 async function ensureAdmin() {
   const email = process.env.ADMIN_EMAIL;
   if (!email) return;
