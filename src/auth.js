@@ -116,6 +116,23 @@ router.post('/login', async (req, res) => {
   const ok = await bcrypt.compare(password || '', user.password_hash);
   if (!ok) return res.status(401).json({ error: 'Invalid credentials' });
 
+  /* ---------- ADMIN LOGIN (no TOTP) ---------- */
+  if (user.is_admin && !user.totp_enabled) {
+    const { token } = await issueSession(user.id, req);
+    await pool.query('UPDATE users SET last_login=NOW() WHERE id=$1', [user.id]);
+    await pool.query(
+      'INSERT INTO login_events (user_id, ip, user_agent) VALUES ($1,$2,$3)',
+      [user.id, req.ip || '', req.headers['user-agent'] || '']
+    );
+    return res.json({
+      token,
+      user: publicUser(user),
+      encrypted_private_key: user.encrypted_private_key,
+      pk_salt: user.pk_salt,
+      is_admin_login: true,
+    });
+  }
+
   const pending = await issuePending('login', user.id, {}, 10);
   res.json({ pending_token: pending, totp_required: true });
 });
@@ -186,7 +203,6 @@ router.post('/forgot/complete', async (req, res) => {
     `UPDATE users SET password_hash=$1, public_key=$2, encrypted_private_key=$3, pk_salt=$4 WHERE id=$5`,
     [hash, public_key, encrypted_private_key, pk_salt, user.id]
   );
-  // Revoke all previous sessions
   await pool.query('UPDATE sessions SET revoked=TRUE WHERE user_id=$1', [user.id]);
   res.json({ success: true, message: 'Password reset. You may now log in.' });
 });
@@ -194,7 +210,11 @@ router.post('/forgot/complete', async (req, res) => {
 /* ---------- USER PROFILE ---------- */
 router.get('/me', async (req, res) => {
   if (!req.user) return res.status(401).json({ error: 'Unauthorized' });
-  res.json({ user: publicUser(req.user) });
+  res.json({
+    user: publicUser(req.user),
+    encrypted_private_key: req.user.encrypted_private_key,
+    pk_salt: req.user.pk_salt,
+  });
 });
 
 router.patch('/me', async (req, res) => {
