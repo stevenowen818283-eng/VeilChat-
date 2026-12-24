@@ -1,6 +1,6 @@
 import { api, getToken, setToken } from './api.js';
 import { state, getDeviceToken } from './state.js';
-import { toast, navigate, setGuestLeft } from './main.js';
+import { toast, navigate } from './main.js';
 import {
   importPrivateKey, unwrapChatKey, wrapChatKey, wrapChatKeyWithInvite,
   unwrapChatKeyWithInvite, encryptText, decryptText, encryptBytes, decryptBytes,
@@ -100,7 +100,6 @@ export async function mountGuestChat(root, code, prefillName = null) {
     }
   };
   btn.onclick = proceed;
-  // If name was prefilled, auto-submit
   if (prefillName) setTimeout(proceed, 100);
 }
 
@@ -123,7 +122,7 @@ export async function mountPersonalLink(root, username, prefillName = null) {
   /* Returning device — resume existing inbox */
   if (info.existing && !prefillName) {
     try {
-      const g = getStoredGuest();
+      const g = getStoredGuestLocal();
       if (g && g.chatId === info.existing.chat_id) {
         if (!state.privateKey) {
           const { importPrivateKeyRaw } = await import('./crypto.js');
@@ -258,7 +257,7 @@ export async function mountGuestChatResume(root, g) {
     localStorage.removeItem('veilchat.guest');
     setToken(null);
     state.isGuest = false;
-    setGuestLeft({ chatName: g?.chatName || 'Chat' });
+    // Re-ask for name on the same screen (never leave to homepage)
     history.replaceState({}, '', location.pathname);
     import('./main.js').then(m => m.render());
   }
@@ -279,7 +278,7 @@ function renderChatRoom(root, ctx) {
         <div class="row">
           ${!isGuest && isOwner ? '<button class="btn btn-sm" id="invite-btn">🔗 Invite</button>' : ''}
           ${!isGuest && isOwner ? '<button class="btn btn-sm" id="settings-btn">⚙️</button>' : ''}
-          ${isGuest ? '<button class="btn btn-sm" id="leave-btn">Leave</button>' : '<button class="btn btn-sm" id="back-btn">← Back</button>'}
+          ${!isGuest ? '<button class="btn btn-sm" id="back-btn">← Back</button>' : ''}
         </div>
       </div>
       <div class="typing-indicator" id="typing"></div>
@@ -293,38 +292,7 @@ function renderChatRoom(root, ctx) {
     <div id="invite-modal" class="hidden"></div>
   `;
 
-  /* ---- Guest Leave: blank screen only, never homepage ---- */
-  const leaveBtn = root.querySelector('#leave-btn');
-  if (leaveBtn) leaveBtn.onclick = () => {
-    if (!confirm('Leave this chat?')) return;
-    const chatName = chat.name || 'Chat';
-    const info = { chatName, code: null, username: null };
-    try {
-      const raw = localStorage.getItem('veilchat.guest');
-      if (raw) {
-        const g = JSON.parse(raw);
-        if (g.inviteCode && g.inviteCode !== '__personal__') info.code = g.inviteCode;
-        if (g.ownerUsername) info.username = g.ownerUsername;
-      }
-    } catch {}
-
-    localStorage.removeItem('veilchat.guest');
-    setToken(null);
-    state.isGuest = false;
-    state.privateKey = null;
-    state.publicKeyB64 = null;
-    state.currentChat = null;
-    state.currentChatKey = null;
-    state.currentParticipantId = null;
-    if (state.socket) { state.socket.disconnect(); state.socket = null; }
-    socket = null;
-    chatKeyCache.clear();
-
-    setGuestLeft(info);
-    history.replaceState({}, '', location.pathname);
-    import('./main.js').then(m => m.render());
-  };
-
+  /* ---- Guests have NO Leave button (they stay in the chat) ---- */
   const backBtn = root.querySelector('#back-btn');
   if (backBtn) backBtn.onclick = () => navigate('dashboard');
 
@@ -699,6 +667,16 @@ function openSettingsModal(root, chat, chatId, participants, myParticipant) {
       modal.classList.add('hidden');
     };
   });
+}
+
+function getStoredGuestLocal() {
+  try {
+    const raw = localStorage.getItem('veilchat.guest');
+    if (!raw) return null;
+    const g = JSON.parse(raw);
+    if (!g?.token || !g?.chatId || !g?.privateKeyB64) return null;
+    return g;
+  } catch { return null; }
 }
 
 function escapeHtml(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
