@@ -1,12 +1,12 @@
-import { api, getToken, setToken } from './api.js';
-import { state, getDeviceToken } from './state.js';
-import { toast, navigate } from './main.js';
+import { api, getToken, setToken } from './api.js?v=10';
+import { state, getDeviceToken } from './state.js?v=10';
+import { toast, navigate } from './main.js?v=10';
 import {
   importPrivateKey, unwrapChatKey, wrapChatKey, wrapChatKeyWithInvite,
   unwrapChatKeyWithInvite, encryptText, decryptText, encryptBytes, decryptBytes,
   generateKeypair, generateInviteCode, generateSalt, generateChatKey,
   importChatKeyRaw, exportChatKeyRaw,
-} from './crypto.js';
+} from './crypto.js?v=10';
 
 let socket = null;
 let chatKeyCache = new Map();
@@ -20,7 +20,6 @@ function ensureSocket() {
   return s;
 }
 
-/* ==================== REGISTERED USER CHAT ==================== */
 export async function mountChat(root, chatId) {
   if (!state.user) return navigate('login');
   if (!state.privateKey) {
@@ -45,7 +44,6 @@ export async function mountChat(root, chatId) {
   }
 }
 
-/* ==================== GUEST JOIN via /join/CODE ==================== */
 export async function mountGuestChat(root, code, prefillName = null) {
   root.innerHTML = `<div class="container-sm"><p class="muted">Validating invite...</p></div>`;
   let info;
@@ -103,7 +101,6 @@ export async function mountGuestChat(root, code, prefillName = null) {
   if (prefillName) setTimeout(proceed, 100);
 }
 
-/* ==================== PERSONAL LINK (/u/USERNAME) ==================== */
 export async function mountPersonalLink(root, username, prefillName = null) {
   root.innerHTML = `<div class="container-sm"><p class="muted">Loading...</p></div>`;
   const deviceToken = getDeviceToken();
@@ -124,7 +121,7 @@ export async function mountPersonalLink(root, username, prefillName = null) {
       const g = getStoredGuestLocal();
       if (g && g.chatId === info.existing.chat_id) {
         if (!state.privateKey) {
-          const { importPrivateKeyRaw } = await import('./crypto.js');
+          const { importPrivateKeyRaw } = await import('./crypto.js?v=10');
           state.privateKey = await importPrivateKeyRaw(g.privateKeyB64);
         }
         state.isGuest = true; state.guestToken = g.token;
@@ -223,12 +220,11 @@ export async function mountPersonalLink(root, username, prefillName = null) {
   if (prefillName) setTimeout(proceed, 100);
 }
 
-/* ==================== GUEST RESUME ==================== */
 export async function mountGuestChatResume(root, g) {
   root.innerHTML = `<div class="container"><p class="muted">Restoring your secure session...</p></div>`;
   try {
     if (!state.privateKey) {
-      const { importPrivateKeyRaw } = await import('./crypto.js');
+      const { importPrivateKeyRaw } = await import('./crypto.js?v=10');
       state.privateKey = await importPrivateKeyRaw(g.privateKeyB64);
     }
     state.publicKeyB64 = g.publicKeyB64;
@@ -257,20 +253,15 @@ export async function mountGuestChatResume(root, g) {
     setToken(null);
     state.isGuest = false;
     history.replaceState({}, '', location.pathname);
-    import('./main.js').then(m => m.render());
+    import('./main.js?v=10').then(m => m.render());
   }
 }
 
-/* ==================== RENDER ROOM ==================== */
 function renderChatRoom(root, ctx) {
   const { chat, participants, my_participant, chatKey, chatId, isGuest } = ctx;
   const isOwner = my_participant.role === 'owner';
 
-  /* ===== HEADER BUTTONS:
-     - Guest → NO buttons at all
-     - Registered member → Back only
-     - Registered owner → Invite, Settings, Back
-  ===== */
+  /* Guest gets NO buttons at all. Registered member gets Back. Owner gets Invite + Settings + Back. */
   let headerButtons = '';
   if (!isGuest) {
     if (isOwner) {
@@ -299,6 +290,17 @@ function renderChatRoom(root, ctx) {
     </div>
     <div id="invite-modal" class="hidden"></div>
   `;
+
+  /* Belt-and-suspenders: for guests, delete the entire right-side button area
+     and any button whose text contains the word "leave" — even if something
+     from an old cache tries to insert it. */
+  if (isGuest) {
+    const headerRow = root.querySelector('.chat-head .row');
+    if (headerRow) headerRow.remove();
+    root.querySelectorAll('button').forEach(b => {
+      if (/leave/i.test(b.textContent || '')) b.remove();
+    });
+  }
 
   const backBtn = root.querySelector('#back-btn');
   if (backBtn) backBtn.onclick = () => navigate('dashboard');
@@ -375,7 +377,6 @@ function renderChatRoom(root, ctx) {
   }
 }
 
-/* ==================== MESSAGES ==================== */
 async function loadMessages(chatId, chatKey, body, participants) {
   try {
     const { messages } = await api.get(`/api/chats/${chatId}/messages?limit=100`);
@@ -509,7 +510,6 @@ function xhrUpload(url, form) {
   });
 }
 
-/* ==================== INVITE MODAL ==================== */
 function openInviteModal(root, chat, chatKey, chatId, participants) {
   const modal = root.querySelector('#invite-modal');
   modal.classList.remove('hidden');
@@ -573,7 +573,6 @@ function openInviteModal(root, chat, chatKey, chatId, participants) {
   };
 }
 
-/* ==================== SETTINGS MODAL ==================== */
 function openSettingsModal(root, chat, chatId, participants, myParticipant) {
   const modal = root.querySelector('#invite-modal');
   modal.classList.remove('hidden');
