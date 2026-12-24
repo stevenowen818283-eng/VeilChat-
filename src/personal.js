@@ -5,10 +5,6 @@ const { randomToken, hashToken, sanitize } = require('./util');
 
 const router = express.Router();
 
-/**
- * PUBLIC — Get info about a user's personal link.
- * Pass x-device-token header to check if this device already has a chat with the owner.
- */
 router.get('/u/:username', async (req, res) => {
   const { username } = req.params;
   const deviceToken = req.headers['x-device-token'] || null;
@@ -55,10 +51,6 @@ router.get('/u/:username', async (req, res) => {
   });
 });
 
-/**
- * PUBLIC — Start (or reuse) a private 1-to-1 chat with the owner.
- * Creates a brand-new chat for each new device.
- */
 router.post('/u/:username/start', async (req, res) => {
   const { username } = req.params;
   const { display_name, guest_public_key, wrapped_chat_key_owner, wrapped_chat_key_guest, device_token } = req.body;
@@ -85,6 +77,7 @@ router.post('/u/:username/start', async (req, res) => {
     let guestToken = null;
     let chatName = null;
     let keyVersion = 1;
+    let isNewChat = false;
 
     if (device_token) {
       const hash = hashToken(device_token);
@@ -113,6 +106,7 @@ router.post('/u/:username/start', async (req, res) => {
     }
 
     if (!chatId) {
+      isNewChat = true;
       const chatInsert = await client.query(
         `INSERT INTO chats (owner_id, name, key_version, guest_access, read_receipts, max_participants)
          VALUES ($1, $2, 1, TRUE, TRUE, 2) RETURNING id, name, key_version`,
@@ -146,6 +140,19 @@ router.post('/u/:username/start', async (req, res) => {
 
     await client.query('COMMIT');
 
+    // Notify owner's dashboard in real time
+    if (isNewChat) {
+      const io = req.app.get('io');
+      if (io) {
+        io.to(`user:${owner.id}`).emit('chat:created', {
+          chatId,
+          chatName,
+          guestName: name,
+          createdAt: new Date().toISOString(),
+        });
+      }
+    }
+
     res.json({
       chat: { id: chatId, name: chatName, key_version: keyVersion },
       participant_id: participantId,
@@ -161,7 +168,6 @@ router.post('/u/:username/start', async (req, res) => {
   }
 });
 
-/** Owner side: list chats created via personal link */
 router.get('/mine', requireUser, async (req, res) => {
   const { rows } = await pool.query(
     `SELECT c.id, c.name, c.created_at, c.key_version,
