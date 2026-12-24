@@ -1,6 +1,6 @@
 import { api, getToken, setToken } from './api.js';
-import { state } from './state.js';
-import { decryptPrivateKey, importPrivateKey } from './crypto.js';
+import { state, loadPrivateKey, clearPrivateKey } from './state.js';
+import { importPrivateKeyRaw } from './crypto.js';
 import * as views from './views.js';
 import * as chat from './chat.js';
 import * as admin from './admin.js';
@@ -54,6 +54,12 @@ export async function hydrateSession() {
   try {
     const { user } = await api.get('/api/auth/me');
     state.user = user;
+    state.publicKeyB64 = user.public_key;
+
+    const stored = await loadPrivateKey();
+    if (stored?.privKeyB64) {
+      state.privateKey = await importPrivateKeyRaw(stored.privKeyB64);
+    }
   } catch (e) {
     setToken(null);
   }
@@ -63,6 +69,8 @@ export async function logout() {
   setToken(null);
   state.user = null;
   state.privateKey = null;
+  state.publicKeyB64 = null;
+  await clearPrivateKey();
   if (state.socket) { state.socket.disconnect(); state.socket = null; }
   navigate('landing');
 }
@@ -72,12 +80,10 @@ export async function render() {
   state.route = route;
   root.innerHTML = '';
 
-  // Guest chat has no nav
   if (route.name === 'guest-chat') {
     return chat.mountGuestChat(root, route.params.code);
   }
 
-  // Render nav
   root.appendChild(views.renderNav());
 
   const page = document.createElement('div');
