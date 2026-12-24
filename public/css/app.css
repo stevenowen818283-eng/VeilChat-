@@ -205,3 +205,8 @@ button,input,textarea,select{font-family:inherit;font-size:inherit}
   .chat-room{height:calc(100vh - 54px)}
   .hero{padding:40px 14px 30px}
 }
+
+/* Guest full-screen chat (no navbar) */
+.app-root:has(.chat-room) { padding: 0; }
+.app-root:has(.chat-room) .nav { display: none; }
+.chat-room { border-radius: 0; }
