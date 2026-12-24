@@ -1,9 +1,9 @@
-import { api, getToken, setToken } from './api.js?v=10';
-import { state, loadPrivateKey, clearPrivateKey, getDeviceToken } from './state.js?v=10';
-import { importPrivateKeyRaw } from './crypto.js?v=10';
-import * as views from './views.js?v=10';
-import * as chat from './chat.js?v=10';
-import * as admin from './admin.js?v=10';
+import { api, getToken, setToken } from './api.js?v=11';
+import { state, loadPrivateKey, clearPrivateKey, getDeviceToken } from './state.js?v=11';
+import { importPrivateKeyRaw } from './crypto.js?v=11';
+import * as views from './views.js?v=11';
+import * as chat from './chat.js?v=11';
+import * as admin from './admin.js?v=11';
 
 const root = document.getElementById('app');
 
@@ -84,6 +84,7 @@ export async function hydrateSession() {
 }
 
 export async function logout() {
+  chat.disconnectSocket();
   setToken(null);
   state.user = null;
   state.privateKey = null;
@@ -91,11 +92,20 @@ export async function logout() {
   state.isGuest = false;
   localStorage.removeItem('veilchat.guest');
   await clearPrivateKey();
-  if (state.socket) { state.socket.disconnect(); state.socket = null; }
+  if (state.socket) { try { state.socket.disconnect(); } catch {} state.socket = null; }
   navigate('landing');
 }
 
 export async function render() {
+  if (typeof window.__veilChatCleanup === 'function') {
+    try { window.__veilChatCleanup(); } catch {}
+    window.__veilChatCleanup = null;
+  }
+  if (typeof window.__veilDashCleanup === 'function') {
+    try { window.__veilDashCleanup(); } catch {}
+    window.__veilDashCleanup = null;
+  }
+
   const route = parseRoute();
   state.route = route;
   root.innerHTML = '';
@@ -114,7 +124,7 @@ export async function render() {
     if (route.name === 'chat' && route.params.id === storedGuest.chatId) {
       try {
         if (!state.privateKey) {
-          const { importPrivateKeyRaw } = await import('./crypto.js?v=10');
+          const { importPrivateKeyRaw } = await import('./crypto.js?v=11');
           state.privateKey = await importPrivateKeyRaw(storedGuest.privateKeyB64);
         }
         state.guestChat = storedGuest;
