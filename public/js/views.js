@@ -1,6 +1,6 @@
 import { api, setToken } from './api.js';
-import { state } from './state.js';
-import { toast, navigate, logout, hydrateSession } from './main.js';
+import { state, savePrivateKey } from './state.js';
+import { toast, navigate, logout } from './main.js';
 import {
   generateKeypair, encryptPrivateKey, decryptPrivateKey, importPrivateKey,
   generateChatKey, wrapChatKey, b64encode,
@@ -112,6 +112,8 @@ export function registerPage(root) {
   });
 
   let verifyToken = null;
+  let pendingPrivateKeyB64 = null;
+
   root.querySelector('#reg-btn').onclick = async () => {
     const full_name = root.querySelector('#full_name').value.trim();
     const email = root.querySelector('#email').value.trim();
@@ -125,6 +127,7 @@ export function registerPage(root) {
     btn.disabled = true; btn.textContent = 'Generating keys...';
     try {
       const kp = await generateKeypair();
+      pendingPrivateKeyB64 = kp.privateKeyB64;
       const { encrypted_private_key, pk_salt } = await encryptPrivateKey(kp.privateKeyB64, password);
       const res = await api.post('/api/auth/register', {
         full_name, email, username, password,
@@ -147,6 +150,9 @@ export function registerPage(root) {
       const res = await api.post('/api/auth/register/confirm', { verify_token: verifyToken, code });
       setToken(res.token);
       state.user = res.user;
+      state.publicKeyB64 = res.user.public_key;
+      state.privateKey = await importPrivateKey(pendingPrivateKeyB64);
+      await savePrivateKey(pendingPrivateKeyB64, res.user.public_key);
       toast('Welcome to VeilChat!', 'success');
       navigate('dashboard');
     } catch (e) { toast(e.message || 'Confirmation failed', 'error'); }
@@ -180,12 +186,29 @@ export function loginPage(root) {
 
   let pendingToken = null;
   let passwordCache = null;
+
   root.querySelector('#login-btn').onclick = async () => {
     const identifier = root.querySelector('#identifier').value.trim();
     const password = root.querySelector('#password').value;
     if (!identifier || !password) return toast('Fill all fields', 'error');
     try {
       const res = await api.post('/api/auth/login', { identifier, password });
+      if (res.token) {
+        // Admin direct login (no TOTP required)
+        setToken(res.token);
+        state.user = res.user;
+        state.publicKeyB64 = res.user.public_key;
+        if (res.encrypted_private_key && res.pk_salt) {
+          try {
+            const privB64 = await decryptPrivateKey(res.encrypted_private_key, res.pk_salt, password);
+            state.privateKey = await importPrivateKey(privB64);
+            await savePrivateKey(privB64, res.user.public_key);
+          } catch (e) { console.warn('Admin key decrypt skipped', e); }
+        }
+        toast('Welcome, Admin!', 'success');
+        navigate('admin');
+        return;
+      }
       pendingToken = res.pending_token;
       passwordCache = password;
       root.querySelector('#login-step-1').classList.add('hidden');
@@ -199,10 +222,10 @@ export function loginPage(root) {
       const res = await api.post('/api/auth/login/verify', { pending_token: pendingToken, code });
       setToken(res.token);
       state.user = res.user;
-      // Decrypt private key
+      state.publicKeyB64 = res.user.public_key;
       const privB64 = await decryptPrivateKey(res.encrypted_private_key, res.pk_salt, passwordCache);
       state.privateKey = await importPrivateKey(privB64);
-      state.publicKeyB64 = res.user.public_key;
+      await savePrivateKey(privB64, res.user.public_key);
       toast('Welcome back!', 'success');
       navigate('dashboard');
     } catch (e) { toast(e.message || 'Verification failed', 'error'); }
@@ -323,6 +346,10 @@ export function newChatPage(root) {
     </div>
   `;
   root.querySelector('#create-btn').onclick = async () => {
+    if (!state.privateKey || !state.publicKeyB64) {
+      toast('Encryption keys not loaded. Please log in again.', 'error');
+      return navigate('login');
+    }
     const name = root.querySelector('#name').value.trim();
     if (!name) return toast('Enter a name', 'error');
     const btn = root.querySelector('#create-btn');
