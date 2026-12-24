@@ -1,6 +1,6 @@
 import { api } from './api.js';
 import { state } from './state.js';
-import { toast, navigate } from './main.js';
+import { toast } from './main.js';
 
 export async function mountAdmin(root) {
   if (!state.user?.is_admin) {
@@ -34,15 +34,16 @@ export async function mountAdmin(root) {
   try {
     const { users } = await api.get('/api/admin/users');
     root.querySelector('#users').innerHTML = users.map(u => `
-      <div class="row between" style="padding:8px 0;border-bottom:1px solid var(--border)">
-        <div>
+      <div class="row between" style="padding:8px 0;border-bottom:1px solid var(--border);gap:8px;flex-wrap:wrap">
+        <div style="min-width:0;flex:1">
           <div class="small"><strong>${escapeHtml(u.username)}</strong> — ${escapeHtml(u.email)}</div>
           <div class="small muted">${escapeHtml(u.full_name)} · joined ${new Date(u.created_at).toLocaleDateString()}</div>
         </div>
-        <div>
+        <div class="row" style="gap:6px;flex-wrap:wrap">
           ${u.is_admin ? '<span class="pill">Admin</span>' : ''}
           ${u.banned ? '<span class="pill">Banned</span>' : ''}
           <button class="btn btn-sm" data-ban="${u.id}" data-b="${u.banned}">${u.banned ? 'Unban' : 'Ban'}</button>
+          ${u.is_admin ? '' : `<button class="btn btn-sm btn-danger" data-del="${u.id}" data-u="${escapeHtml(u.username)}">Delete</button>`}
         </div>
       </div>
     `).join('');
@@ -51,6 +52,16 @@ export async function mountAdmin(root) {
         await api.patch(`/api/admin/users/${b.dataset.ban}`, { banned: b.dataset.b !== 'true' });
         toast('Updated', 'success');
         mountAdmin(root);
+      };
+    });
+    root.querySelectorAll('[data-del]').forEach(b => {
+      b.onclick = async () => {
+        if (!confirm(`Permanently delete user "${b.dataset.u}" and all their chats/messages? This cannot be undone.`)) return;
+        try {
+          await api.del(`/api/admin/users/${b.dataset.del}`);
+          toast('User deleted', 'success');
+          mountAdmin(root);
+        } catch (e) { toast(e.message || 'Delete failed', 'error'); }
       };
     });
   } catch (e) { toast(e.message, 'error'); }
@@ -67,11 +78,7 @@ export async function mountAdmin(root) {
       </div>
     `).join('') : '<p class="muted">No reports</p>';
     root.querySelectorAll('[data-res]').forEach(b => {
-      b.onclick = async () => {
-        await api.post(`/api/admin/reports/${b.dataset.res}/resolve`);
-        toast('Resolved', 'success');
-        mountAdmin(root);
-      };
+      b.onclick = async () => { await api.post(`/api/admin/reports/${b.dataset.res}/resolve`); toast('Resolved', 'success'); mountAdmin(root); };
     });
   } catch (e) { toast(e.message, 'error'); }
 }
