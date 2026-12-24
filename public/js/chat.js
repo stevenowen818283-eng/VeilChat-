@@ -267,7 +267,15 @@ function renderChatRoom(root, ctx) {
   const { chat, participants, my_participant, chatKey, chatId, isGuest } = ctx;
   const isOwner = my_participant.role === 'owner';
 
-  /* ===== GUEST HEADER: no buttons at all ===== */
+  /* ===== HEADER: guest gets NOTHING. No Leave, no Back, no buttons ===== */
+  const headerRight = isGuest
+    ? ''
+    : `
+      ${isOwner ? '<button class="btn btn-sm" id="invite-btn">🔗 Invite</button>' : ''}
+      ${isOwner ? '<button class="btn btn-sm" id="settings-btn">⚙️</button>' : ''}
+      <button class="btn btn-sm" id="back-btn">← Back</button>
+    `;
+
   root.innerHTML = `
     <div class="chat-room" style="height:100dvh;max-height:100dvh;display:flex;flex-direction:column">
       <div class="chat-head">
@@ -275,13 +283,7 @@ function renderChatRoom(root, ctx) {
           <div class="title">${escapeHtml(chat.name)} ${chat.closed ? '<span class="pill">Closed</span>' : ''}</div>
           <div class="sub">${participants.length} participant${participants.length === 1 ? '' : 's'}</div>
         </div>
-        <div class="row">
-          ${!isGuest ? `
-            ${isOwner ? '<button class="btn btn-sm" id="invite-btn">🔗 Invite</button>' : ''}
-            ${isOwner ? '<button class="btn btn-sm" id="settings-btn">⚙️</button>' : ''}
-            <button class="btn btn-sm" id="back-btn">← Back</button>
-          ` : ''}
-        </div>
+        <div class="row">${headerRight}</div>
       </div>
       <div class="typing-indicator" id="typing"></div>
       <div class="chat-body" id="chat-body"></div>
