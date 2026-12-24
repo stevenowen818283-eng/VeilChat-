@@ -17,6 +17,10 @@ export function b64urlEncode(buf) {
   return b64encode(buf).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 }
 
+export function generateDeviceToken() {
+  return b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
+}
+
 export async function generateKeypair() {
   const kp = await crypto.subtle.generateKey(
     { name: 'RSA-OAEP', modulusLength: 2048,
@@ -39,9 +43,7 @@ export async function importPublicKey(b64) {
 export async function importPrivateKey(b64) {
   return crypto.subtle.importKey('pkcs8', b64decode(b64), { name:'RSA-OAEP', hash:'SHA-256' }, true, ['decrypt']);
 }
-export async function importPrivateKeyRaw(b64) {
-  return importPrivateKey(b64);
-}
+export async function importPrivateKeyRaw(b64) { return importPrivateKey(b64); }
 
 export async function deriveKEK(password, saltB64, iterations = 150000) {
   const baseKey = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
@@ -50,7 +52,6 @@ export async function deriveKEK(password, saltB64, iterations = 150000) {
     baseKey, { name:'AES-GCM', length:256 }, false, ['encrypt','decrypt']
   );
 }
-
 export async function encryptPrivateKey(privB64, password) {
   const saltBuf = crypto.getRandomValues(new Uint8Array(16));
   const saltB64 = b64encode(saltBuf);
@@ -58,11 +59,9 @@ export async function encryptPrivateKey(privB64, password) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = await crypto.subtle.encrypt({ name:'AES-GCM', iv }, kek, b64decode(privB64));
   const combined = new Uint8Array(12 + ct.byteLength);
-  combined.set(iv, 0);
-  combined.set(new Uint8Array(ct), 12);
+  combined.set(iv, 0); combined.set(new Uint8Array(ct), 12);
   return { encrypted_private_key: b64encode(combined), pk_salt: saltB64 };
 }
-
 export async function decryptPrivateKey(encB64, saltB64, password) {
   const kek = await deriveKEK(password, saltB64);
   const raw = b64decode(encB64);
@@ -100,18 +99,15 @@ export async function deriveInviteKey(code, saltB64, iterations = 150000) {
     baseKey, { name:'AES-GCM', length:256 }, false, ['encrypt','decrypt']
   );
 }
-
 export async function wrapChatKeyWithInvite(chatKey, code, saltB64) {
   const invKey = await deriveInviteKey(code, saltB64);
   const raw = await crypto.subtle.exportKey('raw', chatKey);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = await crypto.subtle.encrypt({ name:'AES-GCM', iv }, invKey, raw);
   const combined = new Uint8Array(12 + ct.byteLength);
-  combined.set(iv, 0);
-  combined.set(new Uint8Array(ct), 12);
+  combined.set(iv, 0); combined.set(new Uint8Array(ct), 12);
   return b64encode(combined);
 }
-
 export async function unwrapChatKeyWithInvite(wrappedB64, code, saltB64) {
   const invKey = await deriveInviteKey(code, saltB64);
   const raw = b64decode(wrappedB64);
