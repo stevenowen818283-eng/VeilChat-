@@ -2,14 +2,13 @@ import { api, getToken, setToken } from './api.js';
 import { state } from './state.js';
 import { toast, navigate } from './main.js';
 import {
-  importPublicKey, importPrivateKey, unwrapChatKey, wrapChatKey, wrapChatKeyWithInvite,
+  importPrivateKey, unwrapChatKey, wrapChatKey, wrapChatKeyWithInvite,
   unwrapChatKeyWithInvite, encryptText, decryptText, encryptBytes, decryptBytes,
-  generateKeypair, generateInviteCode, generateSalt, generateChatKey,
+  generateKeypair, generateInviteCode, generateSalt, generateChatKey, importChatKeyRaw,
 } from './crypto.js';
 
 let socket = null;
 let chatKeyCache = new Map();
-let currentChatState = null;
 
 function ensureSocket() {
   if (socket) return socket;
@@ -30,7 +29,7 @@ export async function mountChat(root, chatId) {
   root.innerHTML = `<div class="container"><p class="muted">Loading chat...</p></div>`;
   try {
     const data = await api.get(`/api/chats/${chatId}`);
-    const { chat, my_participant, participants, invites } = data;
+    const { chat, my_participant, participants } = data;
     let chatKey = chatKeyCache.get(chatId);
     if (!chatKey) {
       chatKey = await unwrapChatKey(my_participant.wrapped_chat_key, state.privateKey);
@@ -39,19 +38,25 @@ export async function mountChat(root, chatId) {
     state.currentChat = chat;
     state.currentChatKey = chatKey;
     state.currentParticipantId = my_participant.id;
-    currentChatState = { chat, participants, my_participant, chatKey, chatId };
-    renderChatRoom(root, currentChatState);
+
+    renderChatRoom(root, {
+      chat, participants, my_participant, chatKey, chatId,
+      isGuest: false,
+    });
   } catch (e) {
     root.innerHTML = `<div class="container"><div class="alert alert-error">${escapeHtml(e.message)}</div></div>`;
   }
 }
 
-/* ==================== GUEST JOIN ==================== */
+/* ==================== GUEST JOIN (fresh from invite link) ==================== */
 export async function mountGuestChat(root, code) {
   root.innerHTML = `<div class="container-sm"><p class="muted">Validating invite...</p></div>`;
   let info;
   try { info = await api.get(`/api/invites/${code}`); }
-  catch (e) { root.innerHTML = `<div class="container-sm"><div class="alert alert-error">${escapeHtml(e.message)}</div></div>`; return; }
+  catch (e) {
+    root.innerHTML = `<div class="container-sm"><div class="alert alert-error">${escapeHtml(e.message)}</div></div>`;
+    return;
+  }
 
   root.innerHTML = `
     <div class="container-sm">
@@ -71,12 +76,32 @@ export async function mountGuestChat(root, code) {
     try {
       const kp = await generateKeypair();
       const join = await api.post(`/api/invites/${code}/join`, {
-        display_name: name, public_key: kp.publicKeyB64,
+        display_name: name,
+        public_key: kp.publicKeyB64,
       });
+
+      // Derive chat key from invite code + salt
       const chatKey = await unwrapChatKeyWithInvite(join.wrapped_key_for_invite, code, join.invite_salt);
+      // Upload our own wrapped key
       const wrappedMine = await wrapChatKey(chatKey, kp.publicKeyB64);
       setToken(join.guest_token);
       await api.post(`/api/chats/${join.chat.id}/my-key`, { wrapped_chat_key: wrappedMine });
+
+      // Save everything needed to resume without the invite code
+      const guestData = {
+        token: join.guest_token,
+        chatId: join.chat.id,
+        chatName: join.chat.name,
+        participantId: join.participant_id,
+        privateKeyB64: kp.privateKeyB64,
+        publicKeyB64: kp.publicKeyB64,
+        displayName: join.display_name,
+        // Store the invite-derived material so we can re-derive chatKey after reload
+        inviteCode: code,
+        inviteSalt: join.invite_salt,
+        wrappedKeyForInvite: join.wrapped_key_for_invite,
+      };
+      localStorage.setItem('veilchat.guest', JSON.stringify(guestData));
 
       state.isGuest = true;
       state.guestToken = join.guest_token;
@@ -88,17 +113,18 @@ export async function mountGuestChat(root, code) {
 
       chatKeyCache.set(join.chat.id, chatKey);
 
-      localStorage.setItem('veilchat.guest', JSON.stringify({
-        token: join.guest_token,
-        chatId: join.chat.id,
-        chatName: join.chat.name,
-        participantId: join.participant_id,
-        privateKeyB64: kp.privateKeyB64,
-        publicKeyB64: kp.publicKeyB64,
-        displayName: join.display_name,
-      }));
+      // Change URL but STAY in guest mode (no nav!)
       history.replaceState({}, '', `/chat/${join.chat.id}`);
-      renderGuestChatRoom(root, join.chat, join.participant_id, chatKey, kp.privateKey);
+
+      const data = await api.get(`/api/chats/${join.chat.id}`);
+      renderChatRoom(root, {
+        chat: data.chat,
+        participants: data.participants,
+        my_participant: { id: join.participant_id, role: 'member', wrapped_chat_key: wrappedMine, key_version: data.chat.key_version },
+        chatKey,
+        chatId: join.chat.id,
+        isGuest: true,
+      });
     } catch (e) {
       toast(e.message || 'Join failed', 'error');
       btn.disabled = false; btn.textContent = 'Join securely';
@@ -106,35 +132,64 @@ export async function mountGuestChat(root, code) {
   };
 }
 
-async function renderGuestChatRoom(root, chat, participantId, chatKey, privateKey) {
-  state.currentChat = chat;
-  state.currentChatKey = chatKey;
-  state.currentParticipantId = participantId;
-  const data = await api.get(`/api/chats/${chat.id}`);
-  currentChatState = {
-    chat: data.chat,
-    participants: data.participants,
-    my_participant: { id: participantId, role: 'member', wrapped_chat_key: '', key_version: 1 },
-    chatKey, chatId: chat.id,
-  };
-  renderChatRoom(root, currentChatState, true);
+/* ==================== GUEST RESUME (after reload) ==================== */
+export async function mountGuestChatResume(root, g) {
+  root.innerHTML = `<div class="container"><p class="muted">Restoring your secure session...</p></div>`;
+  try {
+    if (!state.privateKey) {
+      const { importPrivateKeyRaw } = await import('./crypto.js');
+      state.privateKey = await importPrivateKeyRaw(g.privateKeyB64);
+    }
+    state.publicKeyB64 = g.publicKeyB64;
+    state.isGuest = true;
+    state.guestToken = g.token;
+    state.currentParticipantId = g.participantId;
+
+    // Re-derive chat key
+    let chatKey = chatKeyCache.get(g.chatId);
+    if (!chatKey) {
+      chatKey = await unwrapChatKeyWithInvite(g.wrappedKeyForInvite, g.inviteCode, g.inviteSalt);
+      chatKeyCache.set(g.chatId, chatKey);
+    }
+    state.currentChatKey = chatKey;
+
+    const data = await api.get(`/api/chats/${g.chatId}`);
+    state.currentChat = data.chat;
+
+    renderChatRoom(root, {
+      chat: data.chat,
+      participants: data.participants,
+      my_participant: { id: g.participantId, role: 'member', wrapped_chat_key: '', key_version: data.chat.key_version },
+      chatKey,
+      chatId: g.chatId,
+      isGuest: true,
+    });
+  } catch (e) {
+    console.warn('Guest resume failed, clearing', e);
+    localStorage.removeItem('veilchat.guest');
+    setToken(null);
+    state.isGuest = false;
+    location.href = '/';
+  }
 }
 
 /* ==================== RENDER ROOM ==================== */
-function renderChatRoom(root, ctx, isGuest = false) {
-  const { chat, participants, my_participant, chatKey, chatId } = ctx;
+function renderChatRoom(root, ctx) {
+  const { chat, participants, my_participant, chatKey, chatId, isGuest } = ctx;
   const isOwner = my_participant.role === 'owner';
+
+  // Full-screen chat only — no navbar. Add inline styles to lock to viewport.
   root.innerHTML = `
-    <div class="chat-room">
+    <div class="chat-room" style="height:100vh;max-height:100vh;display:flex;flex-direction:column">
       <div class="chat-head">
         <div>
           <div class="title">${escapeHtml(chat.name)} ${chat.closed ? '<span class="pill">Closed</span>' : ''}</div>
-          <div class="sub" id="participants-count">${participants.length} participant${participants.length === 1 ? '' : 's'}</div>
+          <div class="sub">${participants.length} participant${participants.length === 1 ? '' : 's'}</div>
         </div>
         <div class="row">
-          ${isOwner ? '<button class="btn btn-sm" id="invite-btn">🔗 Invite</button>' : ''}
-          ${isOwner ? '<button class="btn btn-sm" id="settings-btn">⚙️</button>' : ''}
-          <button class="btn btn-sm" id="back-btn">← Back</button>
+          ${!isGuest && isOwner ? '<button class="btn btn-sm" id="invite-btn">🔗 Invite</button>' : ''}
+          ${!isGuest && isOwner ? '<button class="btn btn-sm" id="settings-btn">⚙️</button>' : ''}
+          ${isGuest ? '<button class="btn btn-sm" id="leave-btn">Leave</button>' : '<button class="btn btn-sm" id="back-btn">← Back</button>'}
         </div>
       </div>
       <div class="typing-indicator" id="typing"></div>
@@ -148,17 +203,17 @@ function renderChatRoom(root, ctx, isGuest = false) {
     <div id="invite-modal" class="hidden"></div>
   `;
 
-  root.querySelector('#back-btn').onclick = () => {
-    if (isGuest) {
-      if (confirm('Leave this conversation?')) {
-        localStorage.removeItem('veilchat.guest');
-        setToken(null);
-        location.href = '/';
-      }
-    } else {
-      navigate('dashboard');
+  const leaveBtn = root.querySelector('#leave-btn');
+  if (leaveBtn) leaveBtn.onclick = () => {
+    if (confirm('Leave this conversation? You will need a new invite to return.')) {
+      localStorage.removeItem('veilchat.guest');
+      setToken(null);
+      state.isGuest = false;
+      location.href = '/';
     }
   };
+  const backBtn = root.querySelector('#back-btn');
+  if (backBtn) backBtn.onclick = () => navigate('dashboard');
 
   const body = root.querySelector('#chat-body');
   const input = root.querySelector('#msg-input');
@@ -187,9 +242,6 @@ function renderChatRoom(root, ctx, isGuest = false) {
     sock.on('typing', ({ participant_id, display_name, typing: t }) => {
       if (participant_id === my_participant.id) return;
       typing.textContent = t ? `${display_name} is typing...` : '';
-    });
-    sock.on('key_rotated', ({ key_version }) => {
-      toast('Encryption key rotated. Refresh to update.', 'success');
     });
   }
 
@@ -230,10 +282,12 @@ function renderChatRoom(root, ctx, isGuest = false) {
     fileInput.click();
   };
 
-  const inviteBtn = root.querySelector('#invite-btn');
-  if (inviteBtn) inviteBtn.onclick = () => openInviteModal(root, chat, chatKey, chatId, participants);
-  const settingsBtn = root.querySelector('#settings-btn');
-  if (settingsBtn) settingsBtn.onclick = () => openSettingsModal(root, chat, chatId, participants, my_participant);
+  if (!isGuest) {
+    const inviteBtn = root.querySelector('#invite-btn');
+    if (inviteBtn) inviteBtn.onclick = () => openInviteModal(root, chat, chatKey, chatId, participants);
+    const settingsBtn = root.querySelector('#settings-btn');
+    if (settingsBtn) settingsBtn.onclick = () => openSettingsModal(root, chat, chatId, participants, my_participant);
+  }
 }
 
 /* ==================== MESSAGE RENDERING ==================== */
@@ -312,15 +366,9 @@ async function renderMedia(chatKey, m) {
     blobUrl = URL.createObjectURL(blob);
   } catch (e) { return '<em class="small">🔒 Unable to decrypt media</em>'; }
 
-  if (mime.startsWith('image/')) {
-    return `<img src="${blobUrl}" alt="${escapeHtml(filename)}">`;
-  }
-  if (mime.startsWith('video/')) {
-    return `<video src="${blobUrl}" controls></video>`;
-  }
-  if (mime.startsWith('audio/')) {
-    return `<audio src="${blobUrl}" controls style="width:100%"></audio>`;
-  }
+  if (mime.startsWith('image/')) return `<img src="${blobUrl}" alt="${escapeHtml(filename)}">`;
+  if (mime.startsWith('video/')) return `<video src="${blobUrl}" controls></video>`;
+  if (mime.startsWith('audio/')) return `<audio src="${blobUrl}" controls style="width:100%"></audio>`;
   return `<a class="file-link" href="${blobUrl}" download="${escapeHtml(filename)}">📄 ${escapeHtml(filename)}</a>`;
 }
 
@@ -417,7 +465,7 @@ function openInviteModal(root, chat, chatKey, chatId, participants) {
   };
 }
 
-/* ==================== SETTINGS MODAL (OWNER) ==================== */
+/* ==================== SETTINGS MODAL ==================== */
 function openSettingsModal(root, chat, chatId, participants, myParticipant) {
   const modal = root.querySelector('#invite-modal');
   modal.classList.remove('hidden');
