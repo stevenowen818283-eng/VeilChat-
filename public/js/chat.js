@@ -1,6 +1,6 @@
 import { api, getToken, setToken } from './api.js';
 import { state, getDeviceToken } from './state.js';
-import { toast, navigate } from './main.js';
+import { toast, navigate, setGuestLeft } from './main.js';
 import {
   importPrivateKey, unwrapChatKey, wrapChatKey, wrapChatKeyWithInvite,
   unwrapChatKeyWithInvite, encryptText, decryptText, encryptBytes, decryptBytes,
@@ -46,7 +46,7 @@ export async function mountChat(root, chatId) {
 }
 
 /* ==================== GUEST JOIN via /join/CODE ==================== */
-export async function mountGuestChat(root, code) {
+export async function mountGuestChat(root, code, prefillName = null) {
   root.innerHTML = `<div class="container-sm"><p class="muted">Validating invite...</p></div>`;
   let info;
   try { info = await api.get(`/api/invites/${code}`); }
@@ -57,14 +57,14 @@ export async function mountGuestChat(root, code) {
       <div class="card">
         <h2>Join "${escapeHtml(info.chat_name)}"</h2>
         <p class="muted mb">You're joining an end-to-end encrypted chat. Your keys are generated locally — no account required.</p>
-        <div class="field"><label>Your display name</label><input id="dname" placeholder="e.g. Alex" maxlength="60" autocomplete="off"></div>
+        <div class="field"><label>Your display name</label><input id="dname" placeholder="e.g. Alex" maxlength="60" autocomplete="off" value="${prefillName ? escapeHtml(prefillName) : ''}"></div>
         <button class="btn btn-primary btn-block" id="join-btn">Join securely</button>
       </div>
     </div>
   `;
-  root.querySelector('#join-btn').onclick = async () => {
+  const btn = root.querySelector('#join-btn');
+  const proceed = async () => {
     const name = root.querySelector('#dname').value.trim() || 'Guest';
-    const btn = root.querySelector('#join-btn');
     btn.disabled = true; btn.textContent = 'Generating keys...';
     try {
       const kp = await generateKeypair();
@@ -99,10 +99,13 @@ export async function mountGuestChat(root, code) {
       btn.disabled = false; btn.textContent = 'Join securely';
     }
   };
+  btn.onclick = proceed;
+  // If name was prefilled, auto-submit
+  if (prefillName) setTimeout(proceed, 100);
 }
 
 /* ==================== PERSONAL LINK (/u/USERNAME) ==================== */
-export async function mountPersonalLink(root, username) {
+export async function mountPersonalLink(root, username, prefillName = null) {
   root.innerHTML = `<div class="container-sm"><p class="muted">Loading...</p></div>`;
   const deviceToken = getDeviceToken();
 
@@ -117,8 +120,8 @@ export async function mountPersonalLink(root, username) {
   }
   const owner = info.owner;
 
-  /* Returning device — try to resume their existing inbox */
-  if (info.existing) {
+  /* Returning device — resume existing inbox */
+  if (info.existing && !prefillName) {
     try {
       const g = getStoredGuest();
       if (g && g.chatId === info.existing.chat_id) {
@@ -131,13 +134,10 @@ export async function mountPersonalLink(root, username) {
 
         let chatKey = chatKeyCache.get(g.chatId);
         if (!chatKey) {
-          if (g.chatKeyRaw) {
-            chatKey = await importChatKeyRaw(g.chatKeyRaw);
-          } else if (g.wrappedKeyForInvite && g.inviteCode && g.inviteCode !== '__personal__') {
+          if (g.chatKeyRaw) chatKey = await importChatKeyRaw(g.chatKeyRaw);
+          else if (g.wrappedKeyForInvite && g.inviteCode && g.inviteCode !== '__personal__')
             chatKey = await unwrapChatKeyWithInvite(g.wrappedKeyForInvite, g.inviteCode, g.inviteSalt);
-          } else {
-            throw new Error('No key material');
-          }
+          else throw new Error('No key material');
           chatKeyCache.set(g.chatId, chatKey);
         }
         state.currentChatKey = chatKey;
@@ -157,20 +157,19 @@ export async function mountPersonalLink(root, username) {
     }
   }
 
-  /* Ask ONLY for a name */
   root.innerHTML = `
     <div class="container-sm">
       <div class="card">
         <h2>Chat with ${escapeHtml(owner.full_name)}</h2>
         <p class="muted mb">Enter your name to start a private encrypted chat. You don't need an account.</p>
-        <div class="field"><label>Your display name</label><input id="dname" placeholder="e.g. Alex" maxlength="60" autocomplete="off"></div>
+        <div class="field"><label>Your display name</label><input id="dname" placeholder="e.g. Alex" maxlength="60" autocomplete="off" value="${prefillName ? escapeHtml(prefillName) : ''}"></div>
         <button class="btn btn-primary btn-block" id="start-btn">Continue</button>
       </div>
     </div>
   `;
-  root.querySelector('#start-btn').onclick = async () => {
+  const btn = root.querySelector('#start-btn');
+  const proceed = async () => {
     const name = root.querySelector('#dname').value.trim() || 'Guest';
-    const btn = root.querySelector('#start-btn');
     btn.disabled = true; btn.textContent = 'Setting up encrypted chat...';
     try {
       const kp = await generateKeypair();
@@ -199,6 +198,7 @@ export async function mountPersonalLink(root, username) {
         inviteSalt: '__personal__',
         wrappedKeyForInvite: wrappedForGuest,
         chatKeyRaw,
+        ownerUsername: username,
       };
       localStorage.setItem('veilchat.guest', JSON.stringify(guestData));
 
@@ -221,6 +221,8 @@ export async function mountPersonalLink(root, username) {
       btn.disabled = false; btn.textContent = 'Continue';
     }
   };
+  btn.onclick = proceed;
+  if (prefillName) setTimeout(proceed, 100);
 }
 
 /* ==================== GUEST RESUME ==================== */
@@ -237,13 +239,10 @@ export async function mountGuestChatResume(root, g) {
 
     let chatKey = chatKeyCache.get(g.chatId);
     if (!chatKey) {
-      if (g.chatKeyRaw) {
-        chatKey = await importChatKeyRaw(g.chatKeyRaw);
-      } else if (g.wrappedKeyForInvite && g.inviteCode && g.inviteCode !== '__personal__') {
+      if (g.chatKeyRaw) chatKey = await importChatKeyRaw(g.chatKeyRaw);
+      else if (g.wrappedKeyForInvite && g.inviteCode && g.inviteCode !== '__personal__')
         chatKey = await unwrapChatKeyWithInvite(g.wrappedKeyForInvite, g.inviteCode, g.inviteSalt);
-      } else {
-        throw new Error('No key material');
-      }
+      else throw new Error('No key material');
       chatKeyCache.set(g.chatId, chatKey);
     }
     state.currentChatKey = chatKey;
@@ -259,7 +258,9 @@ export async function mountGuestChatResume(root, g) {
     localStorage.removeItem('veilchat.guest');
     setToken(null);
     state.isGuest = false;
-    showGuestLeftScreen(root, g?.chatName || 'Chat');
+    setGuestLeft({ chatName: g?.chatName || 'Chat' });
+    history.replaceState({}, '', location.pathname);
+    import('./main.js').then(m => m.render());
   }
 }
 
@@ -292,11 +293,21 @@ function renderChatRoom(root, ctx) {
     <div id="invite-modal" class="hidden"></div>
   `;
 
-  /* ---- Guest Leave: NO homepage redirect. Just show a closed screen ---- */
+  /* ---- Guest Leave: blank screen only, never homepage ---- */
   const leaveBtn = root.querySelector('#leave-btn');
   if (leaveBtn) leaveBtn.onclick = () => {
-    if (!confirm('Leave this chat? You can rejoin with the same link on this device.')) return;
+    if (!confirm('Leave this chat?')) return;
     const chatName = chat.name || 'Chat';
+    const info = { chatName, code: null, username: null };
+    try {
+      const raw = localStorage.getItem('veilchat.guest');
+      if (raw) {
+        const g = JSON.parse(raw);
+        if (g.inviteCode && g.inviteCode !== '__personal__') info.code = g.inviteCode;
+        if (g.ownerUsername) info.username = g.ownerUsername;
+      }
+    } catch {}
+
     localStorage.removeItem('veilchat.guest');
     setToken(null);
     state.isGuest = false;
@@ -308,7 +319,10 @@ function renderChatRoom(root, ctx) {
     if (state.socket) { state.socket.disconnect(); state.socket = null; }
     socket = null;
     chatKeyCache.clear();
-    showGuestLeftScreen(root, chatName);
+
+    setGuestLeft(info);
+    history.replaceState({}, '', location.pathname);
+    import('./main.js').then(m => m.render());
   };
 
   const backBtn = root.querySelector('#back-btn');
@@ -384,44 +398,6 @@ function renderChatRoom(root, ctx) {
     const settingsBtn = root.querySelector('#settings-btn');
     if (settingsBtn) settingsBtn.onclick = () => openSettingsModal(root, chat, chatId, participants, my_participant);
   }
-}
-
-/* ==================== GUEST "LEFT CHAT" SCREEN (no homepage redirect) ==================== */
-function showGuestLeftScreen(root, chatName) {
-  root.innerHTML = `
-    <div class="chat-room" style="height:100dvh;max-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center">
-      <div class="card" style="max-width:420px;width:100%">
-        <div style="font-size:2.4rem;margin-bottom:8px">👋</div>
-        <h2>You left "${escapeHtml(chatName)}"</h2>
-        <p class="muted small" style="margin:10px 0 18px">
-          Your encrypted session on this device was closed. To come back to this exact inbox, reopen the personal link or invite link you used.
-        </p>
-        <button class="btn btn-primary btn-block" id="rejoin-btn">Rejoin</button>
-        <button class="btn btn-block mt" id="close-tab-btn">Close tab</button>
-      </div>
-    </div>
-  `;
-
-  root.querySelector('#rejoin-btn').onclick = () => {
-    // Try to reopen the current chat URL (device token will let the server recognize this device)
-    const currentChatId = location.pathname.split('/').pop();
-    if (currentChatId && currentChatId !== 'chat') {
-      // We don't have the key anymore; go back to the personal link if we know it,
-      // otherwise re-render will ask for a name.
-      location.reload();
-    } else {
-      location.reload();
-    }
-  };
-
-  root.querySelector('#close-tab-btn').onclick = () => {
-    window.close();
-    // Some browsers won't allow window.close(); keep a fallback message
-    setTimeout(() => {
-      root.querySelector('#close-tab-btn').textContent = 'You can safely close this tab';
-      root.querySelector('#close-tab-btn').disabled = true;
-    }, 200);
-  };
 }
 
 /* ==================== MESSAGES ==================== */
