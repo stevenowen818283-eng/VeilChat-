@@ -25,33 +25,45 @@ function init(io) {
   });
 
   io.on('connection', (socket) => {
-    const who = socket.data.user || socket.data.guest;
+    if (socket.data.user) {
+      socket.join(`user:${socket.data.user.id}`);
+    }
 
-    socket.on('chat:join', async ({ chatId }) => {
+    socket.on('chat:join', async (payload, ack) => {
+      const chatId = payload?.chatId;
+      if (!chatId) { if (typeof ack === 'function') ack({ ok: false }); return; }
       const userId = socket.data.user?.id || null;
       const pid = socket.data.guest?.participant_id || null;
-      const { rows } = await pool.query(
-        `SELECT id, display_name FROM participants
-         WHERE chat_id=$1 AND removed=FALSE
-           AND (($2::uuid IS NOT NULL AND user_id=$2) OR ($3::uuid IS NOT NULL AND id=$3))`,
-        [chatId, userId, pid]
-      );
-      if (!rows[0]) return;
-      socket.join(`chat:${chatId}`);
-      socket.data.chatId = chatId;
-      socket.data.participantId = rows[0].id;
-      socket.data.displayName = rows[0].display_name;
-      socket.to(`chat:${chatId}`).emit('presence:join', {
-        participant_id: rows[0].id, display_name: rows[0].display_name,
-      });
+      try {
+        const { rows } = await pool.query(
+          `SELECT id, display_name FROM participants
+           WHERE chat_id=$1 AND removed=FALSE
+             AND (($2::uuid IS NOT NULL AND user_id=$2) OR ($3::uuid IS NOT NULL AND id=$3))`,
+          [chatId, userId, pid]
+        );
+        if (!rows[0]) {
+          if (typeof ack === 'function') ack({ ok: false, error: 'Not a participant' });
+          return;
+        }
+        socket.join(`chat:${chatId}`);
+        socket.data.chatId = chatId;
+        socket.data.participantId = rows[0].id;
+        socket.data.displayName = rows[0].display_name;
+        socket.to(`chat:${chatId}`).emit('presence:join', {
+          participant_id: rows[0].id, display_name: rows[0].display_name,
+        });
+        if (typeof ack === 'function') ack({ ok: true, participant_id: rows[0].id });
+      } catch (e) {
+        if (typeof ack === 'function') ack({ ok: false });
+      }
     });
 
     socket.on('chat:leave', ({ chatId }) => {
-      socket.leave(`chat:${chatId}`);
+      if (chatId) socket.leave(`chat:${chatId}`);
     });
 
     socket.on('typing', ({ chatId, typing }) => {
-      if (!socket.data.participantId) return;
+      if (!socket.data.participantId || !chatId) return;
       socket.to(`chat:${chatId}`).emit('typing', {
         participant_id: socket.data.participantId,
         display_name: socket.data.displayName,
